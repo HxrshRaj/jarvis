@@ -81,6 +81,12 @@ async function callVoid(path: string, init: RequestInit): Promise<void> {
 }
 const post = (body?: unknown): RequestInit => ({ method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
+/** Server-sent events for one task. fetch (not EventSource) so the request carries the same credentials as every other call. */
+export function openTaskStream(id: string, signal: AbortSignal): Promise<Response> {
+  const token = getToken();
+  return fetch(`${API_URL}/api/v1/tasks/${id}/events`, { signal, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+}
+
 export const api = {
   auth: (mode: "login" | "register", email: string, password: string) =>
     call(z.object({ access_token: z.string() }), `/api/v1/auth/${mode}`, post({ email, password })),

@@ -103,3 +103,17 @@ test("signed-out users cannot see the app; mobile layout has no horizontal scrol
     expect(overflow, `horizontal overflow on ${path}`).toBeLessThanOrEqual(1);
   }
 });
+
+test("task progress is pushed over SSE, not polled", async ({ page }) => {
+  await register(page);
+  let polls = 0, streams = 0;
+  page.on("request", (r) => {
+    if (r.method() === "GET" && /\/api\/v1\/tasks\/[0-9a-f]+$/.test(r.url())) polls++;
+    if (/\/tasks\/[0-9a-f]+\/events$/.test(r.url())) streams++;
+  });
+  await ask(page, "run the tests");
+  await expect(page.getByText("Approval required — this has not run.")).toBeVisible();
+  await page.waitForTimeout(5000);  // the old UI would have polled about seven times while waiting here
+  expect(streams).toBe(1);
+  expect(polls).toBeLessThanOrEqual(2);
+});

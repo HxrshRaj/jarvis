@@ -3,10 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, TERMINAL } from "@/lib/api";
+import { useTask } from "@/lib/taskStream";
 import { useSpeech } from "@/lib/voice";
 import { LookAtThis } from "@/components/LookAtThis";
 import { Orb, type OrbState } from "@/components/Orb";
-import { StatusBadge, TaskPanel, useTask } from "@/components/TaskPanel";
+import { StatusBadge, TaskPanel } from "@/components/TaskPanel";
 import { VoiceControls } from "@/components/VoiceControls";
 
 const QUICK = ["list the files in the project", "run the tests", "what is the mean of 4, 8, 15, 16, 23, 42", "show my recent tasks"];
@@ -16,7 +17,7 @@ export default function CommandCenter() {
   const [text, setText] = useState("");
   const [conv, setConv] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
-  const task = useTask(taskId).data;
+  const { data: task, live } = useTask(taskId);
   const active = !!task && !TERMINAL.includes(task.status);
 
   const caps = useQuery({ queryKey: ["caps"], queryFn: api.capabilities });
@@ -27,8 +28,9 @@ export default function CommandCenter() {
     onSuccess: (r) => { setConv(r.conversation_id); setTaskId(r.task_id); setText(""); qc.invalidateQueries({ queryKey: ["tasks"] }); },
   });
   const messages = useQuery({ queryKey: ["conversation", conv, task?.status], enabled: !!conv, queryFn: () => api.conversation(conv!) });
-  const recent = useQuery({ queryKey: ["tasks", "recent"], queryFn: () => api.tasks(6), refetchInterval: 4000 });
-  const ready = useQuery({ queryKey: ["ready"], queryFn: api.ready, refetchInterval: 15000 });
+  const recent = useQuery({ queryKey: ["tasks", "recent"], queryFn: () => api.tasks(6) });
+  useEffect(() => { void qc.invalidateQueries({ queryKey: ["tasks"] }); }, [qc, task?.status]);  // pushed by the task stream
+  const ready = useQuery({ queryKey: ["ready"], queryFn: api.ready, refetchInterval: 60000 });
   const tools = useQuery({ queryKey: ["tools"], queryFn: api.tools });
 
   // Speak new assistant replies when the user opted in (never speaks history on load).
@@ -73,6 +75,12 @@ export default function CommandCenter() {
                   style={{ borderColor: "var(--border)", background: m.role === "user" ? "rgba(59,130,246,.15)" : "transparent" }}>{m.content}</div>
               </li>
             ))}
+            {active && live.text && (
+              <li aria-label="Answer in progress">
+                {live.kind === "draft" && <p className="mb-1 text-xs" style={{ color: "var(--amber)" }}>Draft — checking citations…</p>}
+                <div className="inline-block max-w-full rounded-xl border px-3 py-2 text-left text-sm whitespace-pre-wrap" style={{ borderColor: "var(--border)" }}>{live.text}<span aria-hidden>▍</span></div>
+              </li>
+            )}
           </ul>
         </section>
       </div>

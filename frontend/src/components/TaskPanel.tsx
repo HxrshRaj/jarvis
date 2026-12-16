@@ -1,6 +1,7 @@
 "use client";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, TERMINAL, type TaskT } from "@/lib/api";
+import { useTask } from "@/lib/taskStream";
 
 export const STATUS_COLOR: Record<string, string> = {
   succeeded: "var(--ok)", failed: "var(--danger)", cancelled: "var(--muted)",
@@ -8,15 +9,10 @@ export const STATUS_COLOR: Record<string, string> = {
   rejected: "var(--danger)", skipped: "var(--muted)",
 };
 
+const PLAN_LABEL: Record<string, string> = { rules: "rules", llm: "language model (JSON)", llm_tools: "language model (tool calls)" };
+
 export function StatusBadge({ status }: { status: string }) {
   return <span className="rounded-full border px-2 py-0.5 text-xs" style={{ color: STATUS_COLOR[status], borderColor: STATUS_COLOR[status] }}>{status.replace("_", " ")}</span>;
-}
-
-export function useTask(id: string | null) {
-  return useQuery({
-    queryKey: ["task", id], enabled: !!id, queryFn: () => api.task(id!),
-    refetchInterval: (q) => (q.state.data && TERMINAL.includes(q.state.data.status) ? false : 700),
-  });
 }
 
 export function TaskPanel({ taskId }: { taskId: string }) {
@@ -38,7 +34,7 @@ export function TaskPanel({ taskId }: { taskId: string }) {
         <h3 className="truncate text-sm font-medium" title={task.request}>{task.request}</h3>
         <StatusBadge status={task.status} />
       </div>
-      <p className="muted text-xs">Route: {task.route} · Plan: {verification?.plan_source ?? "…"}</p>
+      <p className="muted text-xs">Route: {task.route} · Plan: {PLAN_LABEL[verification?.plan_source ?? ""] ?? "…"}</p>
       {task.steps.length === 0 && !active && <p className="muted text-sm">No tools were used for this request.</p>}
       <ol className="space-y-2">
         {task.steps.map((s) => (
