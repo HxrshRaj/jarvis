@@ -107,6 +107,19 @@ def is_degraded() -> bool:
     return get_settings().embedder == "neural" and get_embedder() is _HASHED
 
 
+def warm_up() -> None:
+    """Load the models in the background so the first search or upload does not wait several seconds for them."""
+    if get_settings().embedder == "neural":
+        threading.Thread(target=describe, name="warm-models", daemon=True).start()
+
+
+def ready() -> bool:
+    """False while models are still loading. Never blocks."""
+    s = get_settings()
+    wanted = [("embedder", s.embedding_model)] + ([("reranker", s.reranker_model)] if s.reranker_model else [])
+    return s.embedder != "neural" or all(k in _loaded for k in wanted)
+
+
 def describe() -> dict:
     r = get_reranker()
     return {"embedder": get_embedder().name, "reranker": r.name if r else None, "degraded": is_degraded()}

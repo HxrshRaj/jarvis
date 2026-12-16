@@ -52,7 +52,7 @@ jobs:
           echo "POSTGRES_PASSWORD=ci-$(openssl rand -hex 8)" >> .env
           echo "JARVIS_SECRET_KEY=ci-$(openssl rand -hex 16)" >> .env
           docker compose up -d --build
-          for i in $(seq 1 60); do curl -fs localhost:8000/health && break; sleep 2; done
+          for i in $(seq 1 60); do curl -fs localhost:8000/health/ready | grep -q '"search_models_loaded":true' && break; sleep 2; done
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: frontend
       - run: npx playwright test

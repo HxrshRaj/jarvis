@@ -120,3 +120,12 @@ def test_neural_pipeline_beats_the_hashed_baseline(neural):
     before, after = r["stages"]["hashed_hybrid"], r["stages"][r["active"]]
     assert r["active"] == "neural_hybrid_reranked"
     assert after["recall_at_1"] > before["recall_at_1"] + 0.1 and after["mrr"] > before["mrr"] + 0.1
+
+
+def test_readiness_reports_model_loading_without_blocking(client, monkeypatch):
+    assert client.get("/health/ready").json()["search_models_loaded"] is True  # hashed: nothing to load
+    monkeypatch.setattr(get_settings(), "embedder", "neural")
+    monkeypatch.setattr(embeddings, "_loaded", {})
+    r = client.get("/health/ready")
+    assert r.status_code == 200 and r.json()["search_models_loaded"] is False
+    assert embeddings._loaded == {}  # asking for readiness does not trigger a load

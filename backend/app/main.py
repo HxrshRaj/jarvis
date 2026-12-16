@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from app.api.routes import router
 from app.api.routes_extra import router as extra_router
-from app.services import metrics
+from app.services import embeddings, metrics
 from app.config import get_settings
 from app.db import session_factory
 from app.llm.providers import get_provider
@@ -45,6 +45,7 @@ async def lifespan(app: FastAPI):
     metrics.install_usage_sink()
     session_factory()  # lazy: creates the engine+tables once unless already initialised
     engine.recover_interrupted()
+    embeddings.warm_up()
     yield
     engine.wait_idle(5)
 
@@ -104,7 +105,8 @@ def create_app() -> FastAPI:
         p = get_provider()
         return JSONResponse(
             {"database": db_ok, "llm_provider": p.name, "llm_is_real": p.is_real,
-             "vision": bool(p.supports_vision), "speech": bool(p.supports_speech), "workspace": str(s.workspace_root)},
+             "vision": bool(p.supports_vision), "speech": bool(p.supports_speech), "workspace": str(s.workspace_root),
+             "search_models_loaded": embeddings.ready()},
             status_code=200 if db_ok else 503,
         )
 
