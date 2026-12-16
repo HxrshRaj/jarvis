@@ -19,7 +19,7 @@ Architecture, flows, state ownership and scaling paths: [docs/ARCHITECTURE.md](d
 | 8 | Voice | 🟡 | push-to-talk, permission states, STT/TTS provider interfaces, browser TTS fallback — **live STT/TTS untested**; no wake word |
 | 9 | Vision & code tools | 🟡 | screenshot upload analysis (provider-gated, validated, not stored); workspace browser + sandboxed command runner. No screen capture, no browser automation |
 | 10 | ML & deep learning | ✅ | dataset + leakage tests, rules vs sklearn vs PyTorch, reproducible, results documented honestly (torch < sklearn) |
-| 11 | Evaluation & hardening | ✅ (🟡 scope) | deterministic eval suite stored per run; rate limits; metrics; structured logs. No OpenTelemetry/Redis; live-LLM evals not run |
+| 11 | Evaluation & hardening | ✅ (🟡 scope) | deterministic eval suite stored per run; rate limits; metrics; structured logs. OpenTelemetry, Redis-backed limits, container sandbox, cookie sessions and live-LLM evals added later |
 | 12 | Final verification | ✅ | backend (Windows + Linux container), frontend, Playwright e2e on the Docker stack verified locally; GitHub Actions backend/frontend/e2e all green on `df61391` |
 
 ## Definition-of-done checklist
@@ -34,12 +34,12 @@ Architecture, flows, state ownership and scaling paths: [docs/ARCHITECTURE.md](d
 - [x] CI passes (GitHub Actions, commit `df61391`)
 
 ## Not built (from the original brief)
-Redis/Celery, MLflow, OpenTelemetry, browser automation, desktop/screen capture, wake word, data charts, OCR,
+Celery, MLflow, browser automation, desktop/screen capture, wake word, data charts, OCR,
 file-writing tools, UI-based provider configuration, provider-configuration/model-version/sessions tables (versions live in
 artifact metadata and eval configs; tokens are stateless), dependency audit in CI, container-sandboxed command runner.
 
 ## Suggested next steps
 1. Run vision and STT/TTS against a real provider and fix integration issues.
 2. Add dependency auditing (`pip-audit`, `npm audit`) to CI.
-3. Containerised command runner; HttpOnly-cookie sessions; Redis-backed limiter/claims.
+3. ~~Containerised command runner; HttpOnly-cookie sessions; Redis-backed limiter~~ (done); Redis-backed task claims.
 4. A larger, non-synthetic router dataset.

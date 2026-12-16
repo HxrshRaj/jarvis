@@ -16,10 +16,22 @@ docker compose up -d --build
 ```
 - The backend container runs `alembic upgrade head` then uvicorn, as a non-root user; `./workspace` is mounted at `/workspace`.
 - Postgres is **not** published to the host. UI: http://localhost:3000, API: http://localhost:8000 (docs at `/docs`).
-- `NEXT_PUBLIC_API_URL` is baked in at build time (compose passes `http://localhost:8000`); change the build arg to deploy elsewhere.
-- The image includes pytest so approved test runs work for stdlib-only workspace projects; projects with their own dependencies
-  need those installed in the image.
+- The browser only talks to the UI's address; Next.js forwards `/api` to the backend, so the session cookie is first-party. The
+  backend address (`BACKEND_URL`) is fixed when the frontend is built.
+- Approved test runs execute in the `sandbox` service: no internet, read-only project, limited CPU, memory and processes. Projects that
+  need extra packages need them in `sandbox/Dockerfile`.
 - Stack verified in development by building all images, starting from an empty database, running the API smoke script and the Playwright suite.
+
+## Sandbox without Compose
+Build the image once: `docker build -t jarvis-sandbox ./sandbox`. With Docker running, every approved test run then gets its own
+throwaway container. Without Docker, approved runs are refused unless you set `JARVIS_SANDBOX=host`.
+
+## Monitoring
+- **Metrics:** `GET /metrics` (Prometheus format) needs `Authorization: Bearer $JARVIS_METRICS_TOKEN`. Example scrape config:
+  [`ops/prometheus.yml`](../ops/prometheus.yml); Grafana dashboard: import [`ops/grafana-dashboard.json`](../ops/grafana-dashboard.json).
+- **Traces:** set `OTEL_EXPORTER_OTLP_ENDPOINT` to any OTLP/HTTP collector (Jaeger, Grafana Tempo, ...). One request is one trace:
+  request → task → plan, tools and model calls, with latency, token counts and estimated cost. Prompts, answers, arguments and URLs
+  are never exported. Costs need `JARVIS_PRICE_*`. The same totals are stored with each task (`verification.usage`).
 
 ## Running the tests
 ```bash
@@ -32,8 +44,8 @@ python -m app.services.evals                            # deterministic evaluati
 
 ## Deploying beyond localhost (checklist, not a certification)
 1. Set a long random `JARVIS_SECRET_KEY`; set `JARVIS_CORS_ORIGINS` to your exact UI origin(s).
-2. Terminate TLS in front of both services; do not expose `/metrics`.
+2. Terminate TLS in front of both services; set `JARVIS_COOKIE_SECURE=true` and `JARVIS_METRICS_TOKEN`.
 3. Use managed Postgres; run `alembic upgrade head` as a release step.
-4. Treat approved commands as host code execution: run the backend in a container/VM with no secrets and a read-only project mount.
-5. Single backend replica unless you first move the rate limiter and task claiming off in-process state (see ARCHITECTURE.md).
+4. Keep the sandbox: never set `JARVIS_SANDBOX=host` where strangers can sign up and choose the project files.
+5. Single backend replica unless you first move task claiming and live token streams off in-process state (rate limits already support Redis) (see ARCHITECTURE.md).
 6. Nothing in this repository publishes or deploys itself; no cloud resources are created.

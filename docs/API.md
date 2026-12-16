@@ -1,7 +1,7 @@
 # API
 
 Interactive OpenAPI docs: `http://localhost:8000/docs` (schema at `/openapi.json`). All routes are under `/api/v1` and (except
-`/auth/*`, `/health*`, `/metrics`) need `Authorization: Bearer <token>`. Errors: `{"detail": "..."}`; unknown or foreign resources return 404.
+`/auth/*`, `/health*`, `/metrics`) need `Authorization: Bearer <token>` or the `jarvis_session` cookie set by sign-in; with the cookie, writes also need `X-Jarvis-CSRF: 1`. Errors: `{"detail": "..."}`; unknown or foreign resources return 404.
 
 | Area | Endpoints |
 |---|---|
@@ -16,7 +16,7 @@ Interactive OpenAPI docs: `http://localhost:8000/docs` (schema at `/openapi.json
 | Workspace | `GET /workspace/list`, `GET /workspace/file` (same sandbox as tools) |
 | Settings/usage | `GET /capabilities`, `GET /settings/provider`, `GET /usage` |
 | Evaluation | `POST /evals/run`, `GET /evals`, `GET /ml/report` |
-| Ops (no prefix) | `GET /health`, `GET /health/ready`, `GET /metrics` |
+| Ops (no prefix) | `GET /health` (= `/healthz`), `GET /health/ready`, `GET /metrics` (bearer `JARVIS_METRICS_TOKEN`) |
 
 Task states: `pending`, `awaiting_approval`, `running`, `succeeded`, `failed`, `cancelled`, `partially_completed`.
 Step states: `pending`, `awaiting_approval`, `running`, `succeeded`, `failed`, `rejected`, `skipped`.

@@ -2,7 +2,7 @@
 
 | Symptom | Cause / fix |
 |---|---|
-| UI says "Cannot reach the JARVIS backend" | Backend not running or wrong `NEXT_PUBLIC_API_URL`. Check `curl localhost:8000/health`. |
+| UI says "Cannot reach the JARVIS backend" | Backend not running or wrong `BACKEND_URL` when the frontend was built. Check `curl localhost:8000/health`. |
 | Signed out unexpectedly | Token expired (12 h), or `JARVIS_SECRET_KEY` changed, or the database was reset. Sign in again. |
 | `429 Rate limit exceeded` | Auth endpoints allow 20/min per IP; other API calls 600/min per token. Wait a minute. |
 | Docker: "set POSTGRES_PASSWORD in .env" | Create `.env` from `.env.example`; both required values must be set. |

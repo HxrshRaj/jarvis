@@ -51,7 +51,7 @@ flowchart LR
 - Provider failures (timeouts, bad JSON, invalid plans) fall back to rules and never corrupt task state; the engine has a last-resort
   handler so a task is never left in `running`.
 - Rate limiting: per bearer token (600/min) and a strict per-IP limit on login/register (20/min); in-process (see limitations).
-- Health: `/health`, `/health/ready`; metrics: `/metrics` (Prometheus text; measured request counts/latency and task gauges).
+- Health: `/health`, `/health/ready`; metrics: `/metrics` (Prometheus text, token-protected: request, model and tool counts, latency histograms, tokens, estimated cost); traces: OpenTelemetry via OTLP.
 - Graceful shutdown waits (≤5 s) for in-flight tasks.
 
 ## Database access patterns
@@ -68,5 +68,5 @@ rate limiter is per process.
 ## Expected bottlenecks and scaling paths
 1. Single-process task pool → move `TaskEngine` behind Celery/RQ with a DB-claim (`UPDATE … WHERE status=…`) per task.
 2. In-process BM25 → Postgres full-text search (dense search already runs in pgvector).
-3. In-process rate limiter → Redis.
-4. Command execution as the host user → containerised runner (see SECURITY.md).
+3. ~~In-process rate limiter → Redis~~ (done: set `REDIS_URL`).
+4. ~~Command execution as the host user → containerised runner~~ (done, see SECURITY.md).

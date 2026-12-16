@@ -26,8 +26,11 @@ Author and owner: Harsh Raj.
 - **Look at This**: explicit screenshot upload → configured vision model; validated, not stored, uncertainty caveat shown.
 - **ML/DL**: labeled router dataset (synthetic, leakage-controlled), rules baseline vs scikit-learn vs PyTorch, real measured
   results — the PyTorch model did **not** beat the classical baseline ([docs/ML.md](docs/ML.md)).
-- **Evaluation harness** (deterministic, versioned, stored) and **observability**: structured logs, `/metrics`, provider usage
+- **Evaluation harness** (deterministic, versioned, stored) and **observability**: structured logs, OpenTelemetry traces, token-protected `/metrics` with a Grafana dashboard, provider usage
   with measured tokens and optional estimated cost.
+- **Sandbox**: approved test runs execute in a locked-down container (no network, read-only, CPU/memory/process limits) and are refused when
+  no sandbox is available.
+- **Security**: httpOnly cookie sessions with CSRF protection, per-user, per-IP and per-account rate limits (optionally in Redis).
 - **Ops**: Alembic migrations (drift-tested), Docker Compose (Postgres + backend + frontend) verified, GitHub Actions workflow.
 
 ## Quick start
@@ -51,10 +54,10 @@ Create an account in the UI and try "run the tests" against the sample project i
 ## Tests and results (this checkout)
 | Suite | Command | Result |
 |---|---|---|
-| Backend (mocked providers) | `cd backend && python -m pytest -q` | 171 passed + 1 skipped (symlink test) on Windows, including a real PostgreSQL + pgvector server |
-| Frontend unit/component | `cd frontend && npm run lint && npm test` | 24 passed, `tsc` clean |
+| Backend (mocked providers) | `cd backend && python -m pytest -q` | 204 passed + 2 skipped (symlink and Linux-only tests) on Windows, including real PostgreSQL + pgvector, Redis and Docker sandbox |
+| Frontend unit/component | `cd frontend && npm run lint && npm test` | 26 passed, `tsc` clean |
 | Frontend build | `npm run build` | passes |
-| End-to-end (Playwright, real Docker stack on Postgres) | `E2E_CHANNEL=chrome npx playwright test` | 8 passed |
+| End-to-end (Playwright, real Docker stack on Postgres) | `E2E_CHANNEL=chrome npx playwright test` | 10 passed |
 | Deterministic evals | `python -m app.services.evals` | see [retrieval before/after](docs/RAG_MEMORY.md#retrieval-quality-before-and-after) and the Evaluation page |
 | ML experiment | `python -m ml.train` | see [docs/ML.md](docs/ML.md) |
 
@@ -70,14 +73,17 @@ Docker stack on every push; all three jobs passed on commit `df61391`. Mocked-pr
 ## Known limitations
 - **Live model:** verified with Llama 3.2 3B through Ollama only ([results](docs/PROVIDERS.md#live-results)). Groq, vision and speech are
   implemented but not verified live. The model plans once per request; tool results are not fed back for more planning.
-- **Approved test runners execute project code as the host user**; there is no container/VM sandbox or resource limits yet.
+- **The sandbox is a container, not a virtual machine**, and it has no network: projects with extra packages need them in the image.
+- The Grafana dashboard's queries are checked against the exported metrics, but it has not been opened in a running Grafana.
 - Retrieval still misses about 4 in 10 heavily reworded questions at rank 1 on our own small benchmark (60% recall@1, up from 27.5%;
   see [docs/RAG_MEMORY.md](docs/RAG_MEMORY.md)). BM25 runs in Python, not in the database.
-- **Not implemented:** Redis/Celery (in-process worker pool instead), MLflow, OpenTelemetry, browser automation,
+- **Not implemented:** a distributed task queue (in-process worker pool instead), MLflow, browser automation,
   screen capture/desktop control, wake-word, charts in data analysis, OCR for scanned PDFs, file-writing tools, provider
   configuration from the UI (read-only; use environment variables), a dedicated "sessions" table (tokens are stateless).
 - Other LangGraph agents from the original brief (Coding, Data Analyst, Research, Memory as separate graph nodes) are realised as
   deterministic tools plus the engine; only the RAG answer workflow is a LangGraph graph.
-- Session token is kept in `localStorage`; rate limiting is in-process; `/metrics` is unauthenticated.
+- A copied session token stays valid until it expires: there is no server-side revocation list.
 - The router dataset is synthetic; ML numbers are indicative only and the PyTorch model underperforms the classical baseline.
-- No license file is included; add one deliberately before sharing the code.
+
+## License
+[MIT](LICENSE). To report a vulnerability, see [SECURITY.md](SECURITY.md).
