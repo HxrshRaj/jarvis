@@ -19,7 +19,7 @@ Author and owner: Harsh Raj.
 - **Tools** (typed, permissioned, audited): list/read/search files, statistics, CSV analysis, task history, document search,
   memory search/save, allowlisted command runner (`git status|diff|log` direct; `pytest`/`npm test` need approval).
 - **Memory**: explicit saves only, secret refusal, edit/delete/export, global disable switch, separate from chat history.
-- **Document RAG**: PDF/text ingestion, chunking, hybrid BM25 + hashed-embedding retrieval, per-user isolation, delete/re-index,
+- **Document RAG**: PDF/text ingestion, chunking, hybrid retrieval (BM25 + neural embeddings in pgvector, RRF, cross-encoder re-ranking), per-user isolation, delete/re-index,
   and a **bounded LangGraph** workflow that verifies citations and says so when evidence is missing.
 - **Voice**: push-to-talk (explicit mic permission states, released after each recording), speech-to-text and text-to-speech via
   provider interfaces, browser-local TTS fallback, mute/volume/stop. No continuous listening, no wake word.
@@ -51,11 +51,11 @@ Create an account in the UI and try "run the tests" against the sample project i
 ## Tests and results (this checkout)
 | Suite | Command | Result |
 |---|---|---|
-| Backend (mocked providers) | `cd backend && python -m pytest -q` | 139 passed on Linux; 138 passed + 1 skipped (symlink test) on Windows |
+| Backend (mocked providers) | `cd backend && python -m pytest -q` | 149 passed + 1 skipped (symlink test) on Windows, including a real PostgreSQL + pgvector server |
 | Frontend unit/component | `cd frontend && npm run lint && npm test` | 21 passed, `tsc` clean |
 | Frontend build | `npm run build` | passes |
 | End-to-end (Playwright, real Docker stack on Postgres) | `E2E_CHANNEL=chrome npx playwright test` | 7 passed |
-| Deterministic evals | `python -m app.services.evals` | see Evaluation page; 1 known failure kept visible |
+| Deterministic evals | `python -m app.services.evals` | see [retrieval before/after](docs/RAG_MEMORY.md#retrieval-quality-before-and-after) and the Evaluation page |
 | ML experiment | `python -m ml.train` | see [docs/ML.md](docs/ML.md) |
 
 GitHub Actions (`.github/workflows/ci.yml`) runs backend tests, frontend lint/tests/build, and the Playwright suite against the real
@@ -71,9 +71,9 @@ Docker stack on every push; all three jobs passed on commit `df61391`. Mocked-pr
 - **No live-provider verification.** The OpenAI-compatible adapter (chat, vision, STT, TTS) is covered by scripted fakes only.
   No streaming and no native function-calling (plans are validated JSON).
 - **Approved test runners execute project code as the host user**; there is no container/VM sandbox or resource limits yet.
-- Retrieval uses hashed n-gram embeddings + BM25 stored as JSON — **not neural embeddings and not pgvector**. Memory search misses
-  some paraphrases (one known case in the eval suite).
-- **Not implemented:** Redis/Celery (in-process worker pool instead), pgvector, MLflow, OpenTelemetry, browser automation,
+- Retrieval still misses about 4 in 10 heavily reworded questions at rank 1 on our own small benchmark (60% recall@1, up from 27.5%;
+  see [docs/RAG_MEMORY.md](docs/RAG_MEMORY.md)). BM25 runs in Python, not in the database.
+- **Not implemented:** Redis/Celery (in-process worker pool instead), MLflow, OpenTelemetry, browser automation,
   screen capture/desktop control, wake-word, charts in data analysis, OCR for scanned PDFs, file-writing tools, provider
   configuration from the UI (read-only; use environment variables), a dedicated "sessions" table (tokens are stateless).
 - Other LangGraph agents from the original brief (Coding, Data Analyst, Research, Memory as separate graph nodes) are realised as

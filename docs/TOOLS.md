@@ -12,7 +12,7 @@ availability, and audit behaviour. The registry is visible in the UI (**Tools & 
 | `calculate_statistics` | — | no | deterministic (`statistics` module) |
 | `analyze_csv` | workspace.read | no | pandas per-column stats, ≤100k rows |
 | `task_history` | history.read | no | caller's own tasks only |
-| `search_documents` | documents.read | no | hybrid BM25 + hashed embeddings, caller's documents only |
+| `search_documents` | documents.read | no | hybrid BM25 + neural embeddings + re-ranker, caller's documents only |
 | `search_memory` | memory.read | no | empty when memory disabled |
 | `save_memory` | memory.write | **yes** | refuses secrets at plan time and again at execution |
 | `run_command` | workspace.execute | **conditional** | `git status/diff/log` run directly; `pytest` and `npm test` require approval |

@@ -41,7 +41,7 @@ flowchart LR
 | Users, conversations, messages | Postgres | until deleted by user |
 | Tasks, steps, audit | Postgres (`tasks`, `task_steps`, `audit_events`) | kept for explainability; arguments logged, file contents and secrets are not |
 | Long-term memory | `memories` | only what the user saves; separate from chat history |
-| Documents + chunks + embeddings | `documents`, `document_chunks` (JSON vectors) | until deleted |
+| Documents + chunks + embeddings | `documents`, `document_chunks` (pgvector; JSON on SQLite) | until deleted |
 | Temporary task state | in-process (`_active`, cancel events) | process lifetime; interrupted `running` tasks are re-queued at startup |
 | Provider secrets | environment variables only | never stored or returned |
 
@@ -55,8 +55,9 @@ flowchart LR
 - Graceful shutdown waits (≤5 s) for in-flight tasks.
 
 ## Database access patterns
-All queries filter on `user_id` (indexed). Lists are paginated (`limit`/`offset`, max 100–200). Chunk search loads the user's
-indexed chunks and ranks in-process: fine for thousands of chunks, the first bottleneck beyond that.
+All queries filter on `user_id` (indexed). Lists are paginated (`limit`/`offset`, max 100–200). Dense search runs inside
+PostgreSQL (pgvector + HNSW). BM25 still loads the user's chunk text and ranks in-process: fine for thousands of chunks, the
+first bottleneck beyond that.
 Migrations: Alembic (`backend/migrations`); a test fails if models drift from migrations.
 
 ## Caching / queues
@@ -66,6 +67,6 @@ rate limiter is per process.
 
 ## Expected bottlenecks and scaling paths
 1. Single-process task pool → move `TaskEngine` behind Celery/RQ with a DB-claim (`UPDATE … WHERE status=…`) per task.
-2. In-memory chunk ranking → pgvector (`vector` column + HNSW) and Postgres FTS; the `embed()`/`hybrid_search()` seam is isolated in `services/retrieval.py`.
+2. In-process BM25 → Postgres full-text search (dense search already runs in pgvector).
 3. In-process rate limiter → Redis.
 4. Command execution as the host user → containerised runner (see SECURITY.md).

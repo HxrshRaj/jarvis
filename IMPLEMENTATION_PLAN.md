@@ -15,7 +15,7 @@ Architecture, flows, state ownership and scaling paths: [docs/ARCHITECTURE.md](d
 | 4 | Task engine | ✅ | states, approval, cancel, bounded retry, idempotency, restart recovery, SSE, audit; concurrency & duplicate-execution tests |
 | 5 | GenAI integration | 🟡 | provider interface + OpenAI-compatible chat/vision/STT/TTS adapter, LLM planning with validated fallback, usage tracking — **scripted-fake tested only; no streaming, no native tool-calling** |
 | 6 | Agentic workflows | 🟡 | LangGraph used for the bounded RAG answer workflow (gate/draft/verify/retry/fallback). Planner, verifier and synthesizer are deterministic engine components; other "agents" are tools, not separate graphs |
-| 7 | Memory & RAG | ✅ (🟡 retrieval quality) | memory CRUD/export/disable/secret refusal; PDF/text ingestion; hybrid retrieval; citations; isolation. Embeddings are hashed n-grams, not neural/pgvector |
+| 7 | Memory & RAG | ✅ | memory CRUD/export/disable/secret refusal; PDF/text ingestion; hybrid retrieval; citations; isolation. Neural embeddings in pgvector + RRF + cross-encoder; hashed fallback |
 | 8 | Voice | 🟡 | push-to-talk, permission states, STT/TTS provider interfaces, browser TTS fallback — **live STT/TTS untested**; no wake word |
 | 9 | Vision & code tools | 🟡 | screenshot upload analysis (provider-gated, validated, not stored); workspace browser + sandboxed command runner. No screen capture, no browser automation |
 | 10 | ML & deep learning | ✅ | dataset + leakage tests, rules vs sklearn vs PyTorch, reproducible, results documented honestly (torch < sklearn) |
@@ -34,7 +34,7 @@ Architecture, flows, state ownership and scaling paths: [docs/ARCHITECTURE.md](d
 - [x] CI passes (GitHub Actions, commit `df61391`)
 
 ## Not built (from the original brief)
-Redis/Celery, pgvector, MLflow, OpenTelemetry, browser automation, desktop/screen capture, wake word, data charts, OCR,
+Redis/Celery, MLflow, OpenTelemetry, browser automation, desktop/screen capture, wake word, data charts, OCR,
 file-writing tools, UI-based provider configuration, provider-configuration/model-version/sessions tables (versions live in
 artifact metadata and eval configs; tokens are stateless), dependency audit in CI, container-sandboxed command runner.
 
@@ -42,4 +42,4 @@ artifact metadata and eval configs; tokens are stateless), dependency audit in C
 1. Run against a real provider (chat, document Q&A, vision, STT/TTS) and fix integration issues; add streaming.
 2. Add dependency auditing (`pip-audit`, `npm audit`) to CI.
 3. Containerised command runner; HttpOnly-cookie sessions; Redis-backed limiter/claims.
-4. Neural embeddings + pgvector; a larger, non-synthetic router dataset; use the SSE endpoint in the UI.
+4. A larger, non-synthetic router dataset; use the SSE endpoint in the UI.
