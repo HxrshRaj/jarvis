@@ -7,6 +7,11 @@ COPY pyproject.toml ./
 RUN mkdir app ml && touch app/__init__.py ml/__init__.py && pip install -e . && rm -rf app ml
 # pytest lets the approved `pytest` tool run stdlib-only workspace projects inside the container
 RUN pip install pytest
+# Bake the retrieval models into the image: no download at startup, and search works without internet access.
+ENV JARVIS_MODEL_CACHE_DIR=/srv/models
+RUN python -c "from fastembed import TextEmbedding as E; from fastembed.rerank.cross_encoder import TextCrossEncoder as R; \
+E('BAAI/bge-small-en-v1.5', cache_dir='/srv/models'); R('Xenova/ms-marco-MiniLM-L-6-v2', cache_dir='/srv/models')" \
+  && chmod -R a+rX /srv/models
 COPY . .
 RUN useradd --create-home --uid 10001 jarvis && mkdir /workspace && chown jarvis /workspace
 USER jarvis

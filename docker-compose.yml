@@ -1,7 +1,7 @@
 # Local development stack. Copy .env.example to .env and set the REQUIRED values first.
 services:
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16   # PostgreSQL 16 with the pgvector extension
     environment:
       POSTGRES_USER: jarvis
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -21,6 +21,7 @@ services:
       JARVIS_DATABASE_URL: postgresql+psycopg://jarvis:${POSTGRES_PASSWORD}@db:5432/jarvis
       JARVIS_SECRET_KEY: ${JARVIS_SECRET_KEY:?set JARVIS_SECRET_KEY in .env}
       JARVIS_CORS_ORIGINS: '["http://localhost:3000"]'
+      JARVIS_EMBEDDER: ${JARVIS_EMBEDDER:-neural}
       JARVIS_LLM_PROVIDER: ${JARVIS_LLM_PROVIDER:-mock}
       JARVIS_LLM_BASE_URL: ${JARVIS_LLM_BASE_URL:-https://api.openai.com/v1}
       JARVIS_LLM_API_KEY: ${JARVIS_LLM_API_KEY:-}
