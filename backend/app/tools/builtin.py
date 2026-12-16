@@ -192,6 +192,7 @@ class RunCommandOut(BaseModel):
     timed_out: bool
     cancelled: bool
     duration_seconds: float
+    sandbox: str = "host"  # docker | sidecar | host
 
 
 def run_command(args: RunCommandIn, ctx: ToolContext) -> dict:
@@ -358,7 +359,7 @@ def register_builtin(reg: ToolRegistry) -> None:
                           HistoryIn, HistoryOut, task_history, permissions=["history.read"]))
     reg.register(ToolSpec("run_command",
                           "Run an allowlisted command (git status/diff/log, pytest, npm test) in the workspace. "
-                          "Test runners execute project code and therefore require approval.",
+                          "Test runners execute project code, so they require approval and run in a sandbox.",
                           RunCommandIn, RunCommandOut, run_command, permissions=["workspace.execute"],
                           risk="low", timeout=120, needs_approval=_command_needs_approval,
                           precheck=lambda a: validate_command(a.argv)))

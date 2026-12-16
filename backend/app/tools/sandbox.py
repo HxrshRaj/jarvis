@@ -87,19 +87,31 @@ def _clean_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["CI"] = "1"
+    # langsmith (a LangGraph dependency) installs a pytest plugin that would load into every project run and add seconds to it
+    env["PYTEST_ADDOPTS"] = "-p no:langsmith_plugin"
     return env
 
 
 def run_allowlisted(argv: list[str], cwd: Path, timeout: int, cancel: threading.Event, max_chars: int) -> dict:
-    validate_command(argv)
-    exe_name = argv[0]
-    exe = sys.executable if exe_name == "python" else shutil.which(exe_name)
-    if not exe:
-        raise ToolError(f"'{exe_name}' is not installed on this machine")
-    cmd = [exe, *argv[1:]]
+    from app.tools import isolation
+
+    runs_project_code = validate_command(argv)
+    mode = isolation.choose_mode() if runs_project_code else "host"  # read-only git commands need the host's git
+    if mode == "sidecar":
+        return isolation.run_in_sidecar(argv, timeout, cancel, max_chars)
+    container, env = None, _clean_env()
+    if mode == "docker":
+        isolation.ensure_image()
+        container, env = isolation.new_container_name(), None  # the CLI needs its own environment; none of it reaches the container
+        cmd = isolation.docker_command(argv, cwd, container)
+    else:
+        exe = sys.executable if argv[0] == "python" else shutil.which(argv[0])
+        if not exe:
+            raise ToolError(f"'{argv[0]}' is not installed on this machine")
+        cmd = [exe, *argv[1:]]
     started = time.monotonic()
     proc = subprocess.Popen(
-        cmd, cwd=cwd, env=_clean_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, errors="replace", shell=False,
     )
     out_chunks: list[str] = []
@@ -112,12 +124,16 @@ def run_allowlisted(argv: list[str], cwd: Path, timeout: int, cancel: threading.
         elif time.monotonic() - started > timeout:
             timed_out = True
         if cancelled or timed_out:
+            if container:
+                isolation.kill_container(container, proc)
             proc.kill()
             break
         time.sleep(0.05)
     proc.wait()
     reader.join(timeout=2)
     out = "".join(out_chunks)
+    if container and proc.returncode == 125:  # docker itself failed; the command never ran
+        raise ToolError("Docker could not start the sandbox container")
     truncated = len(out) > max_chars
     return {
         "command": argv,
@@ -127,4 +143,5 @@ def run_allowlisted(argv: list[str], cwd: Path, timeout: int, cancel: threading.
         "timed_out": timed_out,
         "cancelled": cancelled,
         "duration_seconds": round(time.monotonic() - started, 3),
+        "sandbox": mode,
     }
