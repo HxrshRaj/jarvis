@@ -108,9 +108,13 @@ def is_degraded() -> bool:
 
 
 def warm_up() -> None:
-    """Load the models in the background so the first search or upload does not wait several seconds for them."""
+    """Load the models and LangGraph in the background so the first search or answer does not wait for them."""
+    def load() -> None:
+        describe()
+        import app.agents.rag_graph  # noqa: F401
+
     if get_settings().embedder == "neural":
-        threading.Thread(target=describe, name="warm-models", daemon=True).start()
+        threading.Thread(target=load, name="warm-models", daemon=True).start()
 
 
 def ready() -> bool:

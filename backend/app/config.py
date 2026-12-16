@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,8 +56,20 @@ class Settings(BaseSettings):
     redis_url: str = Field(default="", validation_alias=AliasChoices("REDIS_URL", "JARVIS_REDIS_URL"))
     # Header in which a trusted proxy passes the client's address. Only set it behind that proxy: clients could forge it.
     client_ip_header: str = ""
+    # Public demo: a published login that gives each visitor a private copy of sample data (app/services/demo.py)
+    demo: bool = False
+    allow_registration: bool = True
     cookie_secure: bool = False  # set to true whenever the UI is served over HTTPS
     metrics_token: str = ""  # bearer token for /metrics; without one it is only served in local development
+
+    @field_validator("database_url")
+    @classmethod
+    def _use_psycopg3(cls, url: str) -> str:
+        """Hosting providers hand out postgres:// or postgresql:// URLs; SQLAlchemy needs the driver name."""
+        for prefix in ("postgres://", "postgresql://"):
+            if url.startswith(prefix):
+                return "postgresql+psycopg://" + url[len(prefix):]
+        return url
 
 
 # (base URL, default model, minimum timeout in seconds: local CPU inference is slow)

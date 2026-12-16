@@ -13,9 +13,10 @@ RUN python -c "from fastembed import TextEmbedding as E; from fastembed.rerank.c
 E('BAAI/bge-small-en-v1.5', cache_dir='/srv/models'); R('Xenova/ms-marco-MiniLM-L-6-v2', cache_dir='/srv/models')" \
   && chmod -R a+rX /srv/models
 COPY . .
+RUN python -m compileall -q app ml migrations   # faster start: the running user cannot write .pyc files
 RUN useradd --create-home --uid 10001 jarvis && mkdir /workspace && chown jarvis /workspace
 USER jarvis
 ENV JARVIS_WORKSPACE_ROOT=/workspace
 EXPOSE 8000
-HEALTHCHECK --interval=15s --timeout=3s --retries=5 CMD python -c "import urllib.request as u; u.urlopen('http://localhost:8000/health')"
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --start-interval=2s --retries=3 CMD python -c "import os, urllib.request as u; u.urlopen('http://localhost:' + os.environ.get('PORT', '8000') + '/healthz')"
+CMD ["python", "-m", "app.serve"]

@@ -88,7 +88,7 @@ def _clean_env() -> dict[str, str]:
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["CI"] = "1"
     # langsmith (a LangGraph dependency) installs a pytest plugin that would load into every project run and add seconds to it
-    env["PYTEST_ADDOPTS"] = "-p no:langsmith_plugin"
+    env["PYTEST_ADDOPTS"] = "-p no:langsmith_plugin -p no:cacheprovider"
     return env
 
 

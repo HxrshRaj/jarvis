@@ -22,7 +22,8 @@ def init_engine(url: str | None = None):
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
     else:
-        kwargs.update(pool_size=10, max_overflow=10, pool_pre_ping=True)
+        # No server-side prepared statements: they break behind transaction poolers such as Neon's pooled endpoint.
+        kwargs.update(pool_size=10, max_overflow=10, pool_pre_ping=True, connect_args={"prepare_threshold": None})
     _engine = create_engine(url, **kwargs)
     if url.startswith("sqlite"):
 
