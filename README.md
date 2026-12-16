@@ -6,8 +6,8 @@ It is inspired by the idea of a fictional assistant and is **not** an official M
 Author and owner: Harsh Raj.
 
 > **Status: first substantial release, with documented gaps.** Everything listed under "What works" was run and tested.
-> Features that need a paid/live model provider are implemented behind provider interfaces and tested with scripted fakes;
-> they have **not** been exercised against a live provider. See [Known limitations](#known-limitations).
+> Chat, tool calling, streaming and document answers were also run against a real local model (Llama 3.2 3B).
+> Vision and speech have only been tested with fakes. See [Known limitations](#known-limitations).
 
 ## What works
 - **Command center UI** (dark by default, light theme toggle, responsive) with 11 pages: Command Center, Conversations, Tasks,
@@ -51,10 +51,10 @@ Create an account in the UI and try "run the tests" against the sample project i
 ## Tests and results (this checkout)
 | Suite | Command | Result |
 |---|---|---|
-| Backend (mocked providers) | `cd backend && python -m pytest -q` | 149 passed + 1 skipped (symlink test) on Windows, including a real PostgreSQL + pgvector server |
-| Frontend unit/component | `cd frontend && npm run lint && npm test` | 21 passed, `tsc` clean |
+| Backend (mocked providers) | `cd backend && python -m pytest -q` | 171 passed + 1 skipped (symlink test) on Windows, including a real PostgreSQL + pgvector server |
+| Frontend unit/component | `cd frontend && npm run lint && npm test` | 24 passed, `tsc` clean |
 | Frontend build | `npm run build` | passes |
-| End-to-end (Playwright, real Docker stack on Postgres) | `E2E_CHANNEL=chrome npx playwright test` | 7 passed |
+| End-to-end (Playwright, real Docker stack on Postgres) | `E2E_CHANNEL=chrome npx playwright test` | 8 passed |
 | Deterministic evals | `python -m app.services.evals` | see [retrieval before/after](docs/RAG_MEMORY.md#retrieval-quality-before-and-after) and the Evaluation page |
 | ML experiment | `python -m ml.train` | see [docs/ML.md](docs/ML.md) |
 
@@ -68,8 +68,8 @@ Docker stack on every push; all three jobs passed on commit `df61391`. Mocked-pr
 [Implementation plan & status](IMPLEMENTATION_PLAN.md)
 
 ## Known limitations
-- **No live-provider verification.** The OpenAI-compatible adapter (chat, vision, STT, TTS) is covered by scripted fakes only.
-  No streaming and no native function-calling (plans are validated JSON).
+- **Live model:** verified with Llama 3.2 3B through Ollama only ([results](docs/PROVIDERS.md#live-results)). Groq, vision and speech are
+  implemented but not verified live. The model plans once per request; tool results are not fed back for more planning.
 - **Approved test runners execute project code as the host user**; there is no container/VM sandbox or resource limits yet.
 - Retrieval still misses about 4 in 10 heavily reworded questions at rank 1 on our own small benchmark (60% recall@1, up from 27.5%;
   see [docs/RAG_MEMORY.md](docs/RAG_MEMORY.md)). BM25 runs in Python, not in the database.
@@ -78,7 +78,6 @@ Docker stack on every push; all three jobs passed on commit `df61391`. Mocked-pr
   configuration from the UI (read-only; use environment variables), a dedicated "sessions" table (tokens are stateless).
 - Other LangGraph agents from the original brief (Coding, Data Analyst, Research, Memory as separate graph nodes) are realised as
   deterministic tools plus the engine; only the RAG answer workflow is a LangGraph graph.
-- The UI polls for task progress (an SSE endpoint exists and is tested but unused by the UI).
 - Session token is kept in `localStorage`; rate limiting is in-process; `/metrics` is unauthenticated.
 - The router dataset is synthetic; ML numbers are indicative only and the PyTorch model underperforms the classical baseline.
 - No license file is included; add one deliberately before sharing the code.

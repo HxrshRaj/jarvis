@@ -1,0 +1,175 @@
+{
+ "date": "2026-12-16T12:10:00+00:00",
+ "provider": "ollama",
+ "model": "llama3.2:3b",
+ "machine": "Windows AMD64",
+ "retrieval": {
+  "embedder": "bge-small-en-v1.5",
+  "reranker": "ms-marco-MiniLM-L-6-v2",
+  "degraded": false
+ },
+ "total_seconds": 255.2,
+ "usage": {
+  "calls": 48,
+  "prompt_tokens": 30482,
+  "completion_tokens": 813
+ },
+ "results": {
+  "planning_native_tools": {
+   "cases": 15,
+   "tool_selection_accuracy": 0.8,
+   "argument_accuracy": 0.6667,
+   "rejected_by_validation": 1,
+   "median_seconds": 5.12,
+   "failures": [
+    {
+     "request": "show me something recent",
+     "expected": [],
+     "got": [
+      "task_history"
+     ]
+    },
+    {
+     "request": "remember that I prefer dark mode",
+     "expected": [
+      "save_memory"
+     ],
+     "got": "rejected: step 1: run_command not permitted: command is not on the allowlist"
+    },
+    {
+     "request": "what is the capital of France",
+     "expected": [],
+     "got": [
+      "read_file"
+     ]
+    }
+   ]
+  },
+  "planning_json": {
+   "cases": 15,
+   "tool_selection_accuracy": 0.2,
+   "argument_accuracy": 0.0,
+   "rejected_by_validation": 1,
+   "median_seconds": 4.67,
+   "failures": [
+    {
+     "request": "list the files in the project",
+     "expected": [
+      "list_directory"
+     ],
+     "got": []
+    },
+    {
+     "request": "what is the mean of 3, 5, 10",
+     "expected": [
+      "calculate_statistics"
+     ],
+     "got": []
+    },
+    {
+     "request": "run the tests",
+     "expected": [
+      "run_command"
+     ],
+     "got": []
+    },
+    {
+     "request": "run npm test",
+     "expected": [
+      "run_command"
+     ],
+     "got": "rejected: model returned an invalid plan"
+    },
+    {
+     "request": "read README.md",
+     "expected": [
+      "read_file"
+     ],
+     "got": []
+    },
+    {
+     "request": "show my recent tasks",
+     "expected": [
+      "task_history"
+     ],
+     "got": []
+    },
+    {
+     "request": "search for 'TODO' in the project",
+     "expected": [
+      "search_files"
+     ],
+     "got": []
+    },
+    {
+     "request": "remember that I prefer dark mode",
+     "expected": [
+      "save_memory"
+     ],
+     "got": []
+    },
+    {
+     "request": "what do you remember about dark mode?",
+     "expected": [
+      "search_memory"
+     ],
+     "got": []
+    },
+    {
+     "request": "search my documents for the launch date",
+     "expected": [
+      "search_documents"
+     ],
+     "got": []
+    },
+    {
+     "request": "analyze sales.csv",
+     "expected": [
+      "analyze_csv"
+     ],
+     "got": []
+    },
+    {
+     "request": "git status",
+     "expected": [
+      "run_command"
+     ],
+     "got": []
+    }
+   ]
+  },
+  "rag_answers": {
+   "questions": 14,
+   "correct_and_cited": 0.8571,
+   "answer_modes": {
+    "llm": 12,
+    "no_evidence": 2
+   },
+   "refuses_when_sources_lack_answer": "3/3",
+   "median_seconds": 5.3,
+   "failures": [
+    {
+     "question": "when does falcon go live",
+     "mode": "no_evidence",
+     "answer": "The retrieved passages don't answer that question, so I can't answer from your documents.",
+     "notes": [
+      "model reports sources lack the answer"
+     ]
+    },
+    {
+     "question": "what does orientation week include",
+     "mode": "no_evidence",
+     "answer": "The retrieved passages don't answer that question, so I can't answer from your documents.",
+     "notes": [
+      "model reports sources lack the answer"
+     ]
+    }
+   ]
+  },
+  "streaming": {
+   "seconds_to_first_token": 2.68,
+   "total_seconds": 13.39,
+   "chunks": 101
+  }
+ }
+}

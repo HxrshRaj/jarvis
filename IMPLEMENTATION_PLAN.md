@@ -13,7 +13,7 @@ Architecture, flows, state ownership and scaling paths: [docs/ARCHITECTURE.md](d
 | 2 | Foundation | ✅ | FastAPI, SQLAlchemy 2, Alembic (drift test), auth, Next.js, Docker Compose on Postgres verified |
 | 3 | Command center | ✅ | 11 pages, orb, timeline, live task panel, status/privacy panel, theme toggle, mobile layout checked by e2e (no horizontal overflow) |
 | 4 | Task engine | ✅ | states, approval, cancel, bounded retry, idempotency, restart recovery, SSE, audit; concurrency & duplicate-execution tests |
-| 5 | GenAI integration | 🟡 | provider interface + OpenAI-compatible chat/vision/STT/TTS adapter, LLM planning with validated fallback, usage tracking — **scripted-fake tested only; no streaming, no native tool-calling** |
+| 5 | GenAI integration | ✅ (🟡 vision/voice live) | Groq/Ollama/OpenAI-compatible adapter, native tool calls → JSON → rules, token streaming, usage tracking; live evals on Llama 3.2 3B |
 | 6 | Agentic workflows | 🟡 | LangGraph used for the bounded RAG answer workflow (gate/draft/verify/retry/fallback). Planner, verifier and synthesizer are deterministic engine components; other "agents" are tools, not separate graphs |
 | 7 | Memory & RAG | ✅ | memory CRUD/export/disable/secret refusal; PDF/text ingestion; hybrid retrieval; citations; isolation. Neural embeddings in pgvector + RRF + cross-encoder; hashed fallback |
 | 8 | Voice | 🟡 | push-to-talk, permission states, STT/TTS provider interfaces, browser TTS fallback — **live STT/TTS untested**; no wake word |
@@ -28,7 +28,7 @@ Architecture, flows, state ownership and scaling paths: [docs/ARCHITECTURE.md](d
 - [x] tool execution respects explicit permissions; [x] critical security tests pass
 - [x] ML and PyTorch experiments run with real, documented results
 - [x] Docker setup documented **and verified**; [x] no real credentials committed
-- [ ] configured LLM provider supports real conversations — **implemented, not verified live**
+- [x] configured LLM provider supports real conversations (verified with Ollama, Llama 3.2 3B)
 - [ ] voice input/spoken output "work when configured" — **implemented, not verified live**
 - [ ] screenshot analysis "works when a vision provider is configured" — **implemented, not verified live**
 - [x] CI passes (GitHub Actions, commit `df61391`)
@@ -39,7 +39,7 @@ file-writing tools, UI-based provider configuration, provider-configuration/mode
 artifact metadata and eval configs; tokens are stateless), dependency audit in CI, container-sandboxed command runner.
 
 ## Suggested next steps
-1. Run against a real provider (chat, document Q&A, vision, STT/TTS) and fix integration issues; add streaming.
+1. Run vision and STT/TTS against a real provider and fix integration issues.
 2. Add dependency auditing (`pip-audit`, `npm audit`) to CI.
 3. Containerised command runner; HttpOnly-cookie sessions; Redis-backed limiter/claims.
-4. A larger, non-synthetic router dataset; use the SSE endpoint in the UI.
+4. A larger, non-synthetic router dataset.

@@ -6,7 +6,7 @@ in the current workload requires it (see "Scaling paths").
 
 ```mermaid
 flowchart LR
-  UI[Next.js UI] -- REST + polling --> API[FastAPI /api/v1]
+  UI[Next.js UI] -- REST + SSE --> API[FastAPI /api/v1]
   API --> ENG[TaskEngine<br/>thread pool]
   ENG --> PLAN[Planner<br/>LLM or rules]
   PLAN --> VAL[Validate: typed schemas<br/>+ command allowlist]
@@ -16,13 +16,13 @@ flowchart LR
   VER --> SYN[Synthesizer<br/>+ LangGraph RAG answer]
   API --> DB[(PostgreSQL / SQLite)]
   ENG --> DB
-  PLAN -. optional .-> LLM[LLM provider interface<br/>mock / OpenAI-compatible]
+  PLAN -. optional .-> LLM[LLM provider interface<br/>mock / Groq / Ollama / OpenAI-compatible]
   SYN -. optional .-> LLM
 ```
 
 ## Request flow: "run the tests"
 1. `POST /api/v1/chat` stores the user message and a `Task` (idempotency key supported) and queues it. Returns `202`.
-2. Worker thread: route label (rules, optional classifier) → plan. With a real provider the LLM proposes JSON; every step is
+2. Worker thread: route label (rules, optional classifier) → plan. With a real provider the LLM proposes tool calls (JSON plan as second choice); every step is
    validated against the tool's pydantic input schema **and** its `precheck` (e.g. command allowlist). Any failure falls back to
    the deterministic rule planner. Invalid plans never reach the database as steps.
 3. Steps needing approval (`pytest`, `npm test`, `save_memory`) pause the task in `awaiting_approval` and **release the thread**.

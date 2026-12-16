@@ -6,7 +6,7 @@ Interactive OpenAPI docs: `http://localhost:8000/docs` (schema at `/openapi.json
 | Area | Endpoints |
 |---|---|
 | Auth | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` |
-| Chat/tasks | `POST /chat` (202; `idempotency_key` supported), `GET /tasks`, `GET /tasks/{id}`, `POST /tasks/{id}/cancel`, `POST /tasks/{id}/retry`, `POST /tasks/{id}/steps/{sid}/approve|reject`, `GET /tasks/{id}/events` (SSE snapshots) |
+| Chat/tasks | `POST /chat` (202; `idempotency_key` supported), `GET /tasks`, `GET /tasks/{id}`, `POST /tasks/{id}/cancel`, `POST /tasks/{id}/retry`, `POST /tasks/{id}/steps/{sid}/approve|reject`, `GET /tasks/{id}/events` (SSE: snapshots, `start`, `token`) |
 | Conversations | `GET /conversations`, `GET|DELETE /conversations/{id}` |
 | Tools/audit | `GET /tools`, `GET /audit` |
 | Memory | `GET|POST /memories`, `PATCH|DELETE /memories/{id}`, `POST /memories/search`, `GET /memories-export`, `GET|PUT /settings/memory` |
@@ -20,4 +20,4 @@ Interactive OpenAPI docs: `http://localhost:8000/docs` (schema at `/openapi.json
 
 Task states: `pending`, `awaiting_approval`, `running`, `succeeded`, `failed`, `cancelled`, `partially_completed`.
 Step states: `pending`, `awaiting_approval`, `running`, `succeeded`, `failed`, `rejected`, `skipped`.
-The UI polls `GET /tasks/{id}` every 0.7 s while a task is active; the SSE endpoint is implemented and tested but not yet used by the UI.
+The UI follows a task through the SSE endpoint and polls `GET /tasks/{id}` every 2 s only while the stream is unavailable.
