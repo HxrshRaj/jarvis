@@ -1,0 +1,7 @@
+# Example scrape config. Put the value of JARVIS_METRICS_TOKEN into the credentials file.
+scrape_configs:
+  - job_name: jarvis
+    scrape_interval: 30s
+    metrics_path: /metrics
+    authorization: { type: Bearer, credentials_file: /etc/prometheus/jarvis-token }
+    static_configs: [{ targets: ["localhost:8000"] }]
