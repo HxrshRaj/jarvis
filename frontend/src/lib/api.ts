@@ -93,6 +93,7 @@ export function openTaskStream(id: string, signal: AbortSignal): Promise<Respons
 export const api = {
   auth: (mode: "login" | "register", email: string, password: string) =>
     call(z.object({ access_token: z.string() }), `/api/v1/auth/${mode}`, post({ email, password })),
+  authOptions: () => call(z.object({ registration: z.boolean(), demo: z.object({ email: z.string(), password: z.string() }).nullable() }), "/api/v1/auth/options"),
   me: () => call(z.object({ email: z.string() }), "/api/v1/auth/me"),
   logout: () => callVoid("/api/v1/auth/logout", { method: "POST" }),
   chat: (message: string, conversation_id?: string) =>

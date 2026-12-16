@@ -1,6 +1,7 @@
 import asyncio
 import hmac
 import logging
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -15,7 +16,7 @@ from app.config import Settings, get_settings
 from app.db import session_factory
 from app.llm.providers import get_provider
 from app.security import session_token, verify_token
-from app.services import embeddings, metrics, telemetry
+from app.services import demo, embeddings, metrics, telemetry
 from app.services.engine import engine
 from app.services.ratelimit import RateLimiter, make_limiter
 
@@ -30,6 +31,8 @@ async def lifespan(app: FastAPI):
     session_factory()  # lazy: creates the engine+tables once unless already initialised
     engine.recover_interrupted()
     embeddings.warm_up()
+    if get_settings().demo:
+        threading.Thread(target=demo.seed, name="seed-demo", daemon=True).start()
     yield
     engine.wait_idle(5)
     telemetry.flush()

@@ -14,7 +14,7 @@ from app.db import get_db
 from app.llm.providers import LLMError, ProviderUnavailable, get_provider
 from app.models import Document, LLMUsage, Memory, User
 from app.schemas import Page
-from app.services import knowledge, metrics
+from app.services import demo, knowledge, metrics
 from app.services.engine import audit
 from app.tools.registry import ToolError
 from app.tools.sandbox import SENSITIVE_DIRS, resolve_in_workspace
@@ -79,6 +79,7 @@ def list_memories(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, g
 
 @router.post("/memories", status_code=201)
 def create_memory(body: MemoryIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    demo.check_quota(db, user, "memories")
     try:
         m = knowledge.save_memory(db, user.id, body.content, body.kind)
     except knowledge.KnowledgeError as e:
@@ -147,6 +148,9 @@ def _doc(d: Document) -> dict:
 
 @router.post("/documents", status_code=201)
 async def upload_document(file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    demo.check_quota(db, user, "documents")
+    if demo.is_guest(user) and (file.size or 0) > demo.MAX_UPLOAD:
+        raise HTTPException(413, "The demo accepts files up to 200 KB")
     data = await file.read(knowledge.MAX_UPLOAD_BYTES + 1)
     try:
         d = knowledge.ingest_document(db, user.id, file.filename or "document", data)
@@ -358,6 +362,7 @@ def workspace_file(path: str, _: User = Depends(current_user)):
 @router.post("/evals/run")
 def run_evals(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Runs the deterministic suite (no network, no LLM). Results are stored and listed under /evals."""
+    demo.refuse_heavy(user)
     from app.services import evals
 
     out = evals.run_and_store(db)

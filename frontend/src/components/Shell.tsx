@@ -20,6 +20,8 @@ export const NAV = [
   { href: "/audit", label: "Security & Audit" },
 ];
 
+const WAKE_LIMIT = 5 * 60_000;  // keep trying this long while the backend does not answer
+
 function useTheme() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   useEffect(() => {
@@ -36,24 +38,44 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [theme, toggle] = useTheme();
+  const [waking, setWaking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const qc = useQueryClient();
   useEffect(() => {
     try { localStorage.removeItem("jarvis.token"); } catch { /* storage unavailable */ }  // left by versions before the cookie
     const signedOut = () => { qc.clear(); setAuthed(false); };  // never show one account's data to the next
     window.addEventListener(SIGNED_OUT, signedOut);
-    api.me().then(() => setAuthed(true), (e) => {
-      if (!(e instanceof ApiError && e.status === 401)) setProblem(e instanceof Error ? e.message : "Something went wrong");
-      setAuthed(false);
-    });
-    return () => window.removeEventListener(SIGNED_OUT, signedOut);
+    let stop = false;
+    void (async () => {
+      const started = Date.now();
+      while (!stop) {
+        try { await api.me(); if (!stop) setAuthed(true); return; } catch (e) {
+          if (stop) return;
+          const asleep = e instanceof ApiError && (e.status === 0 || e.status >= 500);
+          if (!asleep || Date.now() - started > WAKE_LIMIT) {
+            if (!(e instanceof ApiError && e.status === 401)) setProblem(e instanceof Error ? e.message : "Something went wrong");
+            setAuthed(false);
+            return;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    })();
+    const slow = setTimeout(() => setWaking(true), 2500);
+    return () => { stop = true; clearTimeout(slow); window.removeEventListener(SIGNED_OUT, signedOut); };
   }, [qc]);
   async function signOut() {
     try { await api.logout(); } catch { setProblem("Sign-out did not reach the server. You may still be signed in."); return; }
     setProblem(null); qc.clear(); setAuthed(false);
   }
 
-  if (authed === null) return null;
+  if (authed === null) return waking ? (
+    <main className="mx-auto mt-24 max-w-sm px-4 text-center" role="status">
+      <p className="text-2xl font-semibold tracking-[0.3em]" style={{ color: "var(--cyan)" }}>JARVIS</p>
+      <p className="mt-4">Waking up the server…</p>
+      <p className="muted mt-2 text-sm">Free hosting sleeps when nobody is using it. This can take a minute or two; the page continues by itself.</p>
+    </main>
+  ) : null;
   if (!authed) return <><AuthPanel onDone={() => { setProblem(null); setAuthed(true); }} />{problem && <p role="alert" className="mt-4 text-center text-sm" style={{ color: "var(--danger)" }}>{problem}</p>}</>;
   return (
     <div className="mx-auto max-w-7xl px-4 py-4 md:px-6">

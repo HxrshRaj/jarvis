@@ -21,7 +21,7 @@ from app.schemas import (
     TaskOut, TokenOut, UserOut,
 )
 from app.security import clear_session_cookie, create_token, hash_password, set_session_cookie, verify_password
-from app.services import stream
+from app.services import demo, stream
 from app.services.engine import MAX_STEP_ATTEMPTS, audit, engine
 from app.tools.registry import get_registry
 
@@ -41,7 +41,11 @@ def _start_session(response: Response, user: User) -> TokenOut:
 
 @router.post("/auth/register", response_model=TokenOut, status_code=201)
 def register(body: Creds, response: Response, db: Session = Depends(get_db)):
+    if not get_settings().allow_registration:
+        raise HTTPException(403, "Sign-up is switched off on this server")
     email = body.email.strip().lower()
+    if email == demo.EMAIL or email.endswith(demo.DOMAIN):
+        raise HTTPException(422, "This address is reserved")
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(409, "Email already registered")
     user = User(email=email, password_hash=hash_password(body.password))
@@ -55,6 +59,11 @@ def register(body: Creds, response: Response, db: Session = Depends(get_db)):
 @router.post("/auth/login", response_model=TokenOut)
 def login(body: Creds, request: Request, response: Response, db: Session = Depends(get_db)):
     email = body.email.strip().lower()
+    if demo.matches(email, body.password):
+        user = demo.new_guest(db)
+        audit(db, user.id, "auth.demo", user.id)
+        db.commit()
+        return _start_session(response, user)
     # Per account as well as per address (see main.py), so guessing one password from many addresses is limited too.
     account = hashlib.sha256(email.encode()).hexdigest()[:24]
     if not request.app.state.limiter.allow(f"login:{account}", get_settings().login_rate_limit_per_minute):
@@ -66,6 +75,13 @@ def login(body: Creds, request: Request, response: Response, db: Session = Depen
     if not ok:
         raise HTTPException(401, "Invalid email or password")
     return _start_session(response, user)
+
+
+@router.get("/auth/options")
+def auth_options():
+    """What the sign-in page should offer. Public."""
+    s = get_settings()
+    return {"registration": s.allow_registration, "demo": {"email": demo.EMAIL, "password": demo.PASSWORD} if s.demo else None}
 
 
 @router.post("/auth/logout", status_code=204)
@@ -93,6 +109,7 @@ def chat(body: ChatIn, user: User = Depends(current_user), db: Session = Depends
         existing = db.scalar(select(Task).where(Task.user_id == user.id, Task.idempotency_key == body.idempotency_key))
         if existing:
             return ChatOut(conversation_id=existing.conversation_id or "", task_id=existing.id)
+    demo.check_quota(db, user, "tasks")
     if body.conversation_id:
         conv = db.get(Conversation, body.conversation_id)
         if conv is None or conv.user_id != user.id:

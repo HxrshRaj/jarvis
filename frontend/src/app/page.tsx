@@ -10,10 +10,12 @@ import { Orb, type OrbState } from "@/components/Orb";
 import { StatusBadge, TaskPanel } from "@/components/TaskPanel";
 import { VoiceControls } from "@/components/VoiceControls";
 
+const DEMO_QUICK = ["search my documents for when Firefly goes on sale", "search my documents for who approves large refunds"];
 const QUICK = ["list the files in the project", "run the tests", "what is the mean of 4, 8, 15, 16, 23, 42", "show my recent tasks"];
 
 export default function CommandCenter() {
   const qc = useQueryClient();
+  const isDemo = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: Infinity }).data?.email.endsWith("@guest.invalid");
   const [text, setText] = useState("");
   const [conv, setConv] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
@@ -61,7 +63,7 @@ export default function CommandCenter() {
           <VoiceControls canTranscribe={!!caps.data?.speech_to_text} onTranscript={(t) => send.mutate(t)}
             speech={speech.prefs} setSpeech={speech.update} speaking={speech.speaking} stopSpeaking={speech.stop} />
           <div className="flex flex-wrap justify-center gap-2" aria-label="Quick actions">
-            {QUICK.map((q) => <button key={q} className="btn" disabled={send.isPending} onClick={() => send.mutate(q)}>{q}</button>)}
+            {(isDemo ? [...DEMO_QUICK, ...QUICK] : QUICK).map((q) => <button key={q} className="btn" disabled={send.isPending} onClick={() => send.mutate(q)}>{q}</button>)}
           </div>
         </section>
 

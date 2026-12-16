@@ -1,4 +1,5 @@
 "use client";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "@/lib/api";
 
@@ -9,11 +10,13 @@ export function AuthPanel({ onDone }: { onDone: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  const { data: options } = useQuery({ queryKey: ["auth-options"], queryFn: api.authOptions });
+  const demo = options?.demo;
+
+  async function enter(how: "login" | "register", email: string, password: string) {
     setBusy(true); setError(null);
     try {
-      await api.auth(mode, email, password);  // the session arrives as an httpOnly cookie
+      await api.auth(how, email, password);  // the session arrives as an httpOnly cookie
       onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
@@ -22,7 +25,13 @@ export function AuthPanel({ onDone }: { onDone: () => void }) {
 
   return (
     <main className="mx-auto mt-24 max-w-sm px-4">
-      <form onSubmit={submit} className="panel space-y-4 p-6" aria-label="Sign in">
+      {demo && (
+        <section className="panel mb-4 space-y-3 p-6" aria-label="Demo">
+          <button className="btn btn-primary w-full" disabled={busy} onClick={() => enter("login", demo.email, demo.password)}>{busy ? "Working…" : "Try the demo"}</button>
+          <p className="muted text-sm">No sign-up. You get your own private copy of the sample data, deleted after 24 hours. Please do not enter personal data.</p>
+        </section>
+      )}
+      <form onSubmit={(e) => { e.preventDefault(); void enter(mode, email, password); }} className="panel space-y-4 p-6" aria-label="Sign in">
         <h1 className="text-2xl font-semibold tracking-[0.3em]" style={{ color: "var(--cyan)" }}>JARVIS</h1>
         <p className="muted text-sm">{mode === "login" ? "Sign in to your local workspace." : "Create a local account (password ≥ 10 characters)."}</p>
         <label className="block text-sm">Email
@@ -33,9 +42,9 @@ export function AuthPanel({ onDone }: { onDone: () => void }) {
         </label>
         {error && <p role="alert" className="text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
         <button className="btn btn-primary w-full" disabled={busy}>{busy ? "Working…" : mode === "login" ? "Sign in" : "Create account"}</button>
-        <button type="button" className="muted w-full text-sm underline" onClick={() => setMode(mode === "login" ? "register" : "login")}>
+        {options?.registration !== false && <button type="button" className="muted w-full text-sm underline" onClick={() => setMode(mode === "login" ? "register" : "login")}>
           {mode === "login" ? "Need an account? Register" : "Have an account? Sign in"}
-        </button>
+        </button>}
       </form>
     </main>
   );

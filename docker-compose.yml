@@ -23,6 +23,7 @@ services:
       JARVIS_SECRET_KEY: ${JARVIS_SECRET_KEY:?set JARVIS_SECRET_KEY in .env}
       JARVIS_CORS_ORIGINS: '["http://localhost:3000"]'
       JARVIS_SANDBOX_URL: http://sandbox:9000   # approved test runners run there, not in this container
+      JARVIS_DEMO: ${JARVIS_DEMO:-false}
       JARVIS_METRICS_TOKEN: ${JARVIS_METRICS_TOKEN:-}
       REDIS_URL: ${REDIS_URL:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}

@@ -144,3 +144,13 @@ test("approved tests run in the sandbox, not in the backend", async ({ page }) =
   await page.getByText("Output", { exact: true }).first().click();
   await expect(page.getByText(/"sandbox": ?"sidecar"/)).toBeVisible();
 });
+
+test("demo: one click gives a private copy of the sample data", async ({ page }) => {
+  test.skip(!process.env.E2E_DEMO, "stack runs without JARVIS_DEMO=true");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Try the demo" }).click();
+  await page.getByRole("button", { name: "search my documents for when Firefly goes on sale" }).click();
+  await expect(page.getByText(/14 March/).first()).toBeVisible({ timeout: 90_000 });
+  await page.getByRole("link", { name: "Knowledge Base" }).click();
+  await expect(page.getByText("returns-policy.md").first()).toBeVisible();
+});
