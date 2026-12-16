@@ -5,15 +5,20 @@ import hashlib
 import io
 import re
 
-from sqlalchemy import delete, select
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import delete, select, type_coerce
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
 from app.models import Document, DocumentChunk, Memory, UserSettings
-from app.services.retrieval import Candidate, chunk_text, embed, hybrid_search
+from app.services.embeddings import get_embedder, get_reranker, is_degraded
+from app.services.retrieval import DIM, Candidate, chunk_text, hybrid_search
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_PDF_PAGES = 300
 MAX_CHUNKS = 2000
+MAX_HEAL = 256  # stale vectors re-embedded per search, so one query never stalls on a huge backlog
+DENSE_POOL = 50  # nearest neighbours fetched from pgvector
 MEMORY_KINDS = {"preference", "project", "fact", "summary"}
 
 
@@ -41,6 +46,28 @@ def contains_secret(text: str) -> bool:
     return any(p.search(text) for p in _SECRET_PATTERNS)
 
 
+# ---- embeddings -------------------------------------------------------------------------------------
+def set_memory_content(m: Memory, content: str) -> None:
+    e = get_embedder()
+    m.content, m.embedding, m.embedding_model = content, e.embed_docs([content])[0], e.name
+
+
+def _heal_vectors(db: Session, model, text_col, user_id: str) -> None:
+    """Re-embed rows written by another embedder (e.g. hashed vectors from before the neural model was enabled).
+
+    Skipped while degraded: a temporary model-loading failure must not overwrite good neural vectors with hashed ones.
+    """
+    if is_degraded():
+        return
+    e = get_embedder()
+    stale = db.scalars(select(model).where(model.user_id == user_id, model.embedding_model != e.name).limit(MAX_HEAL)).all()
+    if not stale:
+        return
+    for row, vec in zip(stale, e.embed_docs([getattr(r, text_col) for r in stale])):
+        row.embedding, row.embedding_model = vec, e.name
+    db.commit()
+
+
 # ---- memory -----------------------------------------------------------------------------------------
 def memory_enabled(db: Session, user_id: str) -> bool:
     s = db.get(UserSettings, user_id)
@@ -65,7 +92,8 @@ def save_memory(db: Session, user_id: str, content: str, kind: str = "fact") -> 
         raise KnowledgeError("This looks like a password, key, token or other sensitive identifier; it was not saved.")
     if not memory_enabled(db, user_id):
         raise KnowledgeError("Persistent memory is disabled in your settings.", 409)
-    m = Memory(user_id=user_id, kind=kind, content=content, embedding=embed(content))
+    m = Memory(user_id=user_id, kind=kind)
+    set_memory_content(m, content)
     db.add(m)
     db.flush()
     return m
@@ -74,10 +102,12 @@ def save_memory(db: Session, user_id: str, content: str, kind: str = "fact") -> 
 def search_memories(db: Session, user_id: str, query: str, k: int = 5) -> list[tuple[Memory, float]]:
     if not memory_enabled(db, user_id):
         return []
+    _heal_vectors(db, Memory, "content", user_id)
     rows = db.scalars(select(Memory).where(Memory.user_id == user_id)).all()
     by_id = {m.id: m for m in rows}
-    cands = [Candidate(m.id, m.content, m.embedding or embed(m.content)) for m in rows]
-    return [(by_id[h.id], h.score) for h in hybrid_search(query, cands, k)]
+    e = get_embedder()
+    cands = [Candidate(m.id, m.content, m.embedding if m.embedding_model == e.name else None) for m in rows]
+    return [(by_id[h.id], h.score) for h in hybrid_search(query, cands, k, embedder=e, reranker=get_reranker())]
 
 
 # ---- documents --------------------------------------------------------------------------------------
@@ -120,14 +150,14 @@ def _extract(filename: str, data: bytes) -> tuple[str, str, list[tuple[int | Non
 
 def _index(db: Session, doc: Document, pages: list[tuple[int | None, str]]) -> None:
     db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
-    n = 0
-    for page, text in pages:
-        for c in chunk_text(text):
-            if n >= MAX_CHUNKS:
-                raise KnowledgeError("document is too large to index")
-            db.add(DocumentChunk(document_id=doc.id, user_id=doc.user_id, index=n, page=page, text=c, embedding=embed(c)))
-            n += 1
-    doc.n_chunks, doc.status, doc.error = n, "indexed", None
+    chunks = [(page, c) for page, text in pages for c in chunk_text(text)]
+    if len(chunks) > MAX_CHUNKS:
+        raise KnowledgeError("document is too large to index")
+    e = get_embedder()
+    for n, ((page, c), vec) in enumerate(zip(chunks, e.embed_docs([c for _, c in chunks]))):
+        db.add(DocumentChunk(document_id=doc.id, user_id=doc.user_id, index=n, page=page, text=c, embedding=vec,
+                             embedding_model=e.name))
+    doc.n_chunks, doc.status, doc.error = len(chunks), "indexed", None
 
 
 def ingest_document(db: Session, user_id: str, filename: str, data: bytes) -> Document:
@@ -152,20 +182,40 @@ def reindex_document(db: Session, doc: Document) -> None:
     _index(db, doc, [(None, doc.raw_text or "")])
 
 
+def _pgvector_neighbours(db: Session, user_id: str, query: str) -> dict[str, float]:
+    """Cosine similarity of the user's nearest chunks, computed by PostgreSQL."""
+    e = get_embedder()
+    # Keep scanning the HNSW index until enough rows survive the user_id filter (needs pgvector >= 0.8).
+    db.execute(sql_text("SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)"))
+    dist = type_coerce(DocumentChunk.embedding, Vector(DIM)).cosine_distance(e.embed_query(query))
+    rows = db.execute(select(DocumentChunk.id, dist).where(DocumentChunk.user_id == user_id, DocumentChunk.embedding_model == e.name)
+                      .order_by(dist).limit(DENSE_POOL)).all()
+    return {i: 1.0 - float(d) for i, d in rows}
+
+
 def search_documents(db: Session, user_id: str, query: str, k: int = 5) -> list[dict]:
+    _heal_vectors(db, DocumentChunk, "text", user_id)
+    e = get_embedder()
+    use_pg = db.get_bind().dialect.name == "postgresql"
+    cols = [DocumentChunk.id, DocumentChunk.document_id, DocumentChunk.index, DocumentChunk.page, DocumentChunk.text,
+            DocumentChunk.embedding_model, Document.filename]
+    if not use_pg:  # on PostgreSQL the vectors never leave the database
+        cols.append(DocumentChunk.embedding)
     rows = db.execute(
-        select(DocumentChunk, Document.filename)
-        .join(Document, Document.id == DocumentChunk.document_id)
+        select(*cols).join(Document, Document.id == DocumentChunk.document_id)
         .where(DocumentChunk.user_id == user_id, Document.user_id == user_id, Document.status == "indexed")
     ).all()
-    by_id = {c.id: (c, fn) for c, fn in rows}
-    cands = [Candidate(c.id, c.text, c.embedding) for c, _ in rows]
+    if not rows:
+        return []
+    by_id = {r.id: r for r in rows}
+    cands = [Candidate(r.id, r.text, None if use_pg or r.embedding_model != e.name else r.embedding) for r in rows]
+    dense = _pgvector_neighbours(db, user_id, query) if use_pg else None
     out = []
-    for h in hybrid_search(query, cands, k):
-        c, fn = by_id[h.id]
+    for h in hybrid_search(query, cands, k, embedder=e, dense=dense, reranker=get_reranker()):
+        r = by_id[h.id]
         out.append({
-            "chunk_id": c.id, "document_id": c.document_id, "filename": fn, "chunk_index": c.index, "page": c.page,
+            "chunk_id": r.id, "document_id": r.document_id, "filename": r.filename, "chunk_index": r.index, "page": r.page,
             "score": round(h.score, 5), "lexical": round(h.lexical, 3), "semantic": round(h.semantic, 3),
-            "text": c.text[:1200],
+            "rerank": None if h.rerank is None else round(h.rerank, 3), "text": r.text[:1200],
         })
     return out

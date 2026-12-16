@@ -1,8 +1,8 @@
-"""Local retrieval primitives: hashing embeddings, chunking, BM25 and reciprocal-rank fusion.
+"""Local retrieval primitives: hashing embeddings, chunking, BM25, reciprocal-rank fusion and re-ranking.
 
-Embeddings here are *feature-hashed bag-of-ngrams* (deterministic, offline, no model download). They capture
-lexical overlap/near-matches, NOT deep semantics. The `Embedder` seam is where a neural embedding provider or
-pgvector would plug in later.
+`embed()` here is the *feature-hashed bag-of-ngrams* fallback (deterministic, offline, no model download). It captures
+lexical overlap/near-matches, NOT deep semantics. Neural embeddings and the cross-encoder live in `embeddings.py` and
+are passed in to `hybrid_search`.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 DIM = 384
+HASHED_NAME = "hashed-ngram-384"
 SEM_GATE = 0.15  # min cosine to return a hit with zero lexical overlap (0.10 was tried: it degraded RAG ranking)
 _TOKEN = re.compile(r"[a-z0-9]+")
 _STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "is", "are", "was", "it", "for", "on", "with", "as", "that",
@@ -87,7 +88,7 @@ def chunk_text(text: str, target: int = 800, overlap: int = 120) -> list[str]:
 class Candidate:
     id: str
     text: str
-    embedding: list[float]
+    embedding: list[float] | None  # None: no vector comparable with the active embedder (lexical matching only)
 
 
 def bm25_scores(query: str, docs: list[Candidate], k1: float = 1.5, b: float = 0.75) -> dict[str, float]:
@@ -116,22 +117,52 @@ class Hit:
     score: float
     lexical: float
     semantic: float
+    rerank: float | None = None  # cross-encoder logit when a re-ranker ran
 
 
-def hybrid_search(query: str, docs: list[Candidate], k: int = 5, min_lexical: float = 0.0) -> list[Hit]:
-    """Reciprocal-rank fusion of BM25 and hashed-embedding cosine. Requires some lexical *or* semantic signal."""
+RERANK_POOL = 20  # fused candidates shown to the cross-encoder
+# A re-ranked passage is kept if the cross-encoder OR the embedding finds it relevant. Both chosen on the eval dev split.
+RERANK_GATE = -10.0  # cross-encoder logit
+RERANK_SEM_GATE = 0.66  # cosine
+
+
+def hybrid_search(query: str, docs: list[Candidate], k: int = 5, min_lexical: float = 0.0, *, embedder=None,
+                  dense: dict[str, float] | None = None, reranker=None) -> list[Hit]:
+    """BM25 + dense vectors, fused with reciprocal-rank fusion, optionally re-ranked by a cross-encoder.
+
+    `embedder=None` means the hashed fallback. `dense` supplies cosines already computed by pgvector. A hit needs some
+    lexical, semantic or re-ranker evidence; otherwise it is dropped, so out-of-scope questions return nothing.
+    """
     if not docs or not tokenize(query):
         return []
     lex = bm25_scores(query, docs)
-    qv = embed(query)
-    sem = {d.id: cosine(qv, d.embedding) for d in docs}
+    if dense is None:
+        qv = embedder.embed_query(query) if embedder else embed(query)
+        dense = {d.id: cosine(qv, d.embedding) for d in docs if d.embedding}
+    sem = {d.id: dense.get(d.id, 0.0) for d in docs}
+    gate = embedder.gate if embedder else SEM_GATE
     r_lex = {i: r for r, i in enumerate(sorted(lex, key=lex.get, reverse=True), 1)}
     r_sem = {i: r for r, i in enumerate(sorted(sem, key=sem.get, reverse=True), 1)}
     hits = []
     for d in docs:
-        if lex[d.id] <= min_lexical and sem[d.id] < SEM_GATE:  # no evidence either way: don't return noise
+        # With a re-ranker the cross-encoder decides relevance, so every fused candidate is allowed through to it.
+        if reranker is None and lex[d.id] <= min_lexical and sem[d.id] < gate:
             continue
         rrf = 1 / (60 + r_lex[d.id]) + 1 / (60 + r_sem[d.id])
         hits.append(Hit(d.id, rrf, lex[d.id], sem[d.id]))
     hits.sort(key=lambda h: h.score, reverse=True)
-    return hits[:k]
+    if reranker is None:
+        return hits[:k]
+    text = {d.id: d.text for d in docs}
+    pool = hits[:RERANK_POOL]
+    for h, score in zip(pool, reranker.scores(query, [text[h.id] for h in pool])):
+        h.rerank = score
+    # The small cross-encoder is strong on literal questions but weak on loose paraphrases, where the embedding is better,
+    # so the final order fuses both rankings. On the dev split this beat either one alone (docs/RAG_MEMORY.md).
+    by_ce = {h.id: r for r, h in enumerate(sorted(pool, key=lambda h: h.rerank, reverse=True), 1)}
+    by_sem = {h.id: r for r, h in enumerate(sorted(pool, key=lambda h: h.semantic, reverse=True), 1)}
+    for h in pool:
+        h.score = 1 / (60 + by_ce[h.id]) + 1 / (60 + by_sem[h.id])
+    pool = [h for h in pool if h.rerank >= RERANK_GATE or h.semantic >= RERANK_SEM_GATE]
+    pool.sort(key=lambda h: (h.score, h.rerank), reverse=True)
+    return pool[:k]

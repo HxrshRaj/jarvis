@@ -11,14 +11,17 @@ import tempfile
 from pathlib import Path
 
 from app.agents.rag_graph import MAX_DRAFTS, SYSTEM as RAG_SYSTEM, answer_with_citations, verify_citations
+from app.config import ROOT
 from app.llm.providers import LLMError
 from app.ml.router import rule_route
+from app.services.embeddings import describe, get_embedder, get_reranker
 from app.services.planner import PLANNER_SYSTEM, PlanError, make_plan, rule_plan, validate_plan
-from app.services.retrieval import Candidate, chunk_text, embed, hybrid_search
+from app.services.retrieval import Candidate, bm25_scores, chunk_text, hybrid_search
 from app.tools.registry import ToolError, get_registry
 from app.tools.sandbox import resolve_in_workspace, validate_command
 
-EVAL_VERSION = "1.0"
+EVAL_VERSION = "2.0"
+BENCHMARK_FILE = ROOT / "backend" / "evals_data" / "retrieval.json"
 
 # ---- cases -------------------------------------------------------------------------------------------------------
 TOOL_SELECTION = [  # request -> expected ordered tool list (and optional expected args subset)
@@ -174,35 +177,80 @@ def _permissions() -> dict:
     return {"cases": len(PERMISSION_CASES), "enforcement_accuracy": round(1 - len(fails) / len(PERMISSION_CASES), 4), "failures": fails}
 
 
+def _candidates(texts: dict[str, str], embedder) -> list[Candidate]:
+    return [Candidate(i, t, v) for (i, t), v in zip(texts.items(), embedder.embed_docs(list(texts.values())))]
+
+
+def _search(query: str, cands: list[Candidate], k: int) -> list:
+    """The same pipeline the app uses for documents and memories."""
+    return hybrid_search(query, cands, k=k, embedder=get_embedder(), reranker=get_reranker())
+
+
+def _ranking_metrics(ranked: list[list[str]], expected: list[str]) -> dict:
+    n = len(expected)
+    out = {f"recall_at_{k}": round(sum(e in r[:k] for r, e in zip(ranked, expected)) / n, 4) for k in (1, 3, 5)}
+    out["mrr"] = round(sum(1 / (r.index(e) + 1) for r, e in zip(ranked, expected) if e in r) / n, 4)
+    return out
+
+
+def retrieval_benchmark(split: str = "test") -> dict:
+    """recall@k and MRR for each retrieval stage on evals_data/retrieval.json, so before/after is one run, same questions."""
+    from app.services.embeddings import HashedEmbedder
+
+    data = json.loads(BENCHMARK_FILE.read_text(encoding="utf-8"))
+    questions, oos = data[split], data[f"{split}_out_of_scope"]
+    expected = [e for _, e in questions]
+    hashed, neural, reranker = HashedEmbedder(), get_embedder(), get_reranker()
+    base = _candidates(data["passages"], hashed)
+
+    def bm25_only(q: str) -> list[str]:
+        s = bm25_scores(q, base)
+        return [i for i in sorted(s, key=s.get, reverse=True) if s[i] > 0][:5]
+
+    stages = {"bm25_only": bm25_only,
+              "hashed_hybrid": lambda q: [h.id for h in hybrid_search(q, base, 5)]}
+    if neural.name != hashed.name:
+        vecs = _candidates(data["passages"], neural)
+        stages["neural_hybrid"] = lambda q: [h.id for h in hybrid_search(q, vecs, 5, embedder=neural)]
+        if reranker:
+            stages["neural_hybrid_reranked"] = lambda q: [h.id for h in hybrid_search(q, vecs, 5, embedder=neural, reranker=reranker)]
+    report, failures = {}, []
+    for name, search in stages.items():
+        ranked = [search(q) for q, _ in questions]
+        report[name] = {**_ranking_metrics(ranked, expected), "out_of_scope_returning_hits": sum(bool(search(q)) for q in oos)}
+        failures = [{"question": q, "expected": e, "top": r[:3]} for (q, e), r in zip(questions, ranked) if r[:1] != [e]]
+    return {"split": split, "passages": len(data["passages"]), "questions": len(questions), "out_of_scope_total": len(oos),
+            "stages": report, "active": name, "failures": failures}
+
+
 def _rag() -> dict:
-    cands = []
-    for doc_id, text in RAG_CORPUS.items():
-        for i, c in enumerate(chunk_text(text, target=200, overlap=30)):
-            cands.append(Candidate(f"{doc_id}#{i}", c, embed(c)))
+    chunks = {f"{doc_id}#{i}": c for doc_id, text in RAG_CORPUS.items()
+              for i, c in enumerate(chunk_text(text, target=200, overlap=30))}
+    cands = _candidates(chunks, get_embedder())
     r1 = r3 = 0
     rr = []
     fails = []
     for q, expected in RAG_QUESTIONS:
-        ranked = [h.id.split("#")[0] for h in hybrid_search(q, cands, k=5)]
+        ranked = [h.id.split("#")[0] for h in _search(q, cands, 5)]
         docs = list(dict.fromkeys(ranked))
         r1 += bool(docs and docs[0] == expected)
         r3 += expected in docs[:3]
         rr.append(1 / (docs.index(expected) + 1) if expected in docs else 0.0)
         if not docs or docs[0] != expected:
             fails.append({"question": q, "expected": expected, "top": docs[:3]})
-    noise = sum(1 for q in OUT_OF_SCOPE if hybrid_search(q, cands, k=3))
+    noise = sum(1 for q in OUT_OF_SCOPE if _search(q, cands, 3))
     n = len(RAG_QUESTIONS)
     return {"questions": n, "recall_at_1": round(r1 / n, 4), "recall_at_3": round(r3 / n, 4), "mrr": round(sum(rr) / n, 4),
             "out_of_scope_returning_hits": noise, "out_of_scope_total": len(OUT_OF_SCOPE), "failures": fails,
-            "note": "hashed-n-gram embeddings + BM25, not neural embeddings"}
+            "pipeline": describe()}
 
 
 def _memory() -> dict:
-    cands = [Candidate(k, v, embed(v)) for k, v in MEMORIES.items()]
+    cands = _candidates(MEMORIES, get_embedder())
     top1 = 0
     fails = []
     for q, expected in MEMORY_QUERIES:
-        hits = hybrid_search(q, cands, k=3)
+        hits = _search(q, cands, 3)
         if hits and hits[0].id == expected:
             top1 += 1
         else:
@@ -240,7 +288,7 @@ def _provider_failure_planning() -> dict:
 def run_suite() -> dict:
     results = {
         "routing": _routing(), "tool_selection": _tool_selection(), "permission_enforcement": _permissions(),
-        "rag_retrieval": _rag(), "memory_relevance": _memory(), "citations_and_termination": _citations_and_termination(),
+        "rag_retrieval": _rag(), "retrieval_benchmark": retrieval_benchmark(), "memory_relevance": _memory(), "citations_and_termination": _citations_and_termination(),
         "provider_failure_planning": _provider_failure_planning(),
         "skipped": {"response_usefulness": "needs a live LLM provider and human or model grading; not run",
                     "llm_planning_quality": "needs a live provider; not run",
@@ -249,7 +297,7 @@ def run_suite() -> dict:
     config = {"eval_version": EVAL_VERSION,
               "prompt_versions": {"planner": hashlib.sha256(PLANNER_SYSTEM.encode()).hexdigest()[:12],
                                   "rag": hashlib.sha256(RAG_SYSTEM.encode()).hexdigest()[:12]},
-              "embedder": "hashed-ngram-384", "router": "rules+optional-sklearn", "llm": "none (deterministic)"}
+              "embedder": get_embedder().name, "retrieval": describe(), "router": "rules+optional-sklearn", "llm": "none (deterministic)"}
     return {"config": config, "results": results}
 
 

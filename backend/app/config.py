@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     # Cost *estimates* only (USD per 1M tokens); 0 means "pricing not configured".
     price_prompt_per_mtok: float = 0.0
     price_completion_per_mtok: float = 0.0
+    # Retrieval: "neural" (local ONNX models, falls back to hashed if they cannot load) or "hashed" (no downloads).
+    embedder: str = "neural"
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"  # empty = no re-ranking
+    model_cache_dir: str = ""  # empty = fastembed's default (a temp directory)
+    model_threads: int = 2
     router: str = "rules"  # "rules" | "model" (use trained classifier when confident)
     router_model: str = "sklearn"  # "sklearn" | "torch"
     rate_limit_per_minute: int = 600  # per bearer token (the UI polls task state every ~0.7s)

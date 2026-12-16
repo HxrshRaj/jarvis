@@ -222,6 +222,7 @@ class DocHit(BaseModel):
     score: float
     lexical: float
     semantic: float
+    rerank: float | None = None
     text: str
 
 

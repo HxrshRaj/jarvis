@@ -103,7 +103,7 @@ def edit_memory(mem_id: str, body: MemoryPatch, user: User = Depends(current_use
     if body.content is not None:
         if knowledge.contains_secret(body.content):
             raise HTTPException(422, "This looks like a secret or sensitive identifier; it was not saved.")
-        m.content, m.embedding = body.content.strip(), knowledge.embed(body.content)
+        knowledge.set_memory_content(m, body.content.strip())
     if body.kind is not None:
         if body.kind not in knowledge.MEMORY_KINDS:
             raise HTTPException(422, "invalid kind")

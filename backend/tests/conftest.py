@@ -1,6 +1,12 @@
+import os
 import time
 
 import pytest
+
+# Unit tests use the deterministic embedder (no downloads). Run the same suite on the real models with
+# JARVIS_EMBEDDER=neural; tests/test_neural_retrieval.py always uses them.
+os.environ.setdefault("JARVIS_EMBEDDER", "hashed")
+
 from fastapi.testclient import TestClient
 
 from app import db as dbmod

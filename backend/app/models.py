@@ -2,10 +2,25 @@ import enum
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
+from app.services.retrieval import DIM, HASHED_NAME
+
+
+class Embedding(TypeDecorator):
+    """pgvector `vector(384)` on PostgreSQL, a JSON array everywhere else (SQLite, local dev)."""
+
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        return dialect.type_descriptor(Vector(DIM) if dialect.name == "postgresql" else JSON(none_as_null=True))
+
+    def process_result_value(self, value, dialect):
+        return None if value is None else [float(x) for x in value]
 
 
 def now() -> datetime:
@@ -141,7 +156,8 @@ class Memory(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(16), default="fact")  # preference | project | fact | summary
     content: Mapped[str] = mapped_column(Text)
-    embedding: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    embedding: Mapped[list | None] = mapped_column(Embedding, nullable=True)
+    embedding_model: Mapped[str] = mapped_column(String(64), default=HASHED_NAME, server_default=HASHED_NAME)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
@@ -173,7 +189,8 @@ class DocumentChunk(Base):
     index: Mapped[int] = mapped_column(Integer)
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     text: Mapped[str] = mapped_column(Text)
-    embedding: Mapped[list] = mapped_column(JSON)
+    embedding: Mapped[list] = mapped_column(Embedding)
+    embedding_model: Mapped[str] = mapped_column(String(64), default=HASHED_NAME, server_default=HASHED_NAME)
     document: Mapped[Document] = relationship(back_populates="chunks")
 
 
