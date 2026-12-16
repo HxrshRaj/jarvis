@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { api, setToken } from "@/lib/api";
+import { api } from "@/lib/api";
 
 export function AuthPanel({ onDone }: { onDone: () => void }) {
   const [mode, setMode] = useState<"login" | "register">("login");
@@ -13,8 +13,7 @@ export function AuthPanel({ onDone }: { onDone: () => void }) {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
-      const { access_token } = await api.auth(mode, email, password);
-      setToken(access_token);
+      await api.auth(mode, email, password);  // the session arrives as an httpOnly cookie
       onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");

@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
+from app.config import get_settings
 from app.db import get_db, session_factory
 from app.models import (
     TERMINAL, AuditEvent, Conversation, Message, StepStatus, Task, TaskStatus, TaskStep, User,
@@ -18,7 +20,7 @@ from app.schemas import (
     AuditOut, ChatIn, ChatOut, ConversationDetail, ConversationOut, Creds, Page, TaskListItem,
     TaskOut, TokenOut, UserOut,
 )
-from app.security import create_token, hash_password, verify_password
+from app.security import clear_session_cookie, create_token, hash_password, set_session_cookie, verify_password
 from app.services import stream
 from app.services.engine import MAX_STEP_ATTEMPTS, audit, engine
 from app.tools.registry import get_registry
@@ -30,8 +32,15 @@ TICK, SNAPSHOT_EVERY, KEEPALIVE_EVERY = 0.05, 10, 300
 
 
 # ---- auth --------------------------------------------------------------------------------------
+def _start_session(response: Response, user: User) -> TokenOut:
+    """The browser keeps the session in an httpOnly cookie. The token in the body is for API clients; the UI ignores it."""
+    token = create_token(user.id)
+    set_session_cookie(response, token)
+    return TokenOut(access_token=token)
+
+
 @router.post("/auth/register", response_model=TokenOut, status_code=201)
-def register(body: Creds, db: Session = Depends(get_db)):
+def register(body: Creds, response: Response, db: Session = Depends(get_db)):
     email = body.email.strip().lower()
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(409, "Email already registered")
@@ -40,18 +49,28 @@ def register(body: Creds, db: Session = Depends(get_db)):
     db.flush()
     audit(db, user.id, "auth.register", user.id)
     db.commit()
-    return TokenOut(access_token=create_token(user.id))
+    return _start_session(response, user)
 
 
 @router.post("/auth/login", response_model=TokenOut)
-def login(body: Creds, db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.email == body.email.strip().lower()))
+def login(body: Creds, request: Request, response: Response, db: Session = Depends(get_db)):
+    email = body.email.strip().lower()
+    # Per account as well as per address (see main.py), so guessing one password from many addresses is limited too.
+    account = hashlib.sha256(email.encode()).hexdigest()[:24]
+    if not request.app.state.limiter.allow(f"login:{account}", get_settings().login_rate_limit_per_minute):
+        raise HTTPException(429, "Too many sign-in attempts for this account", headers={"Retry-After": "60"})
+    user = db.scalar(select(User).where(User.email == email))
     ok = bool(user) and verify_password(body.password, user.password_hash)
     audit(db, user.id if user else None, "auth.login", "", "ok" if ok else "denied")
     db.commit()
     if not ok:
         raise HTTPException(401, "Invalid email or password")
-    return TokenOut(access_token=create_token(user.id))
+    return _start_session(response, user)
+
+
+@router.post("/auth/logout", status_code=204)
+def logout(response: Response):
+    clear_session_cookie(response)
 
 
 @router.get("/auth/me", response_model=UserOut)

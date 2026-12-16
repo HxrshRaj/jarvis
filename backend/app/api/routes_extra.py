@@ -14,7 +14,7 @@ from app.db import get_db
 from app.llm.providers import LLMError, ProviderUnavailable, get_provider
 from app.models import Document, LLMUsage, Memory, User
 from app.schemas import Page
-from app.services import knowledge
+from app.services import knowledge, metrics
 from app.services.engine import audit
 from app.tools.registry import ToolError
 from app.tools.sandbox import SENSITIVE_DIRS, resolve_in_workspace
@@ -310,15 +310,14 @@ def provider_view(_: User = Depends(current_user)):
 
 @router.get("/usage")
 def usage(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    s = get_settings()
     rows = db.execute(select(LLMUsage.provider, LLMUsage.model, LLMUsage.purpose, func.count(), func.sum(LLMUsage.prompt_tokens),
                              func.sum(LLMUsage.completion_tokens)).where(LLMUsage.user_id == user.id)
                       .group_by(LLMUsage.provider, LLMUsage.model, LLMUsage.purpose)).all()
-    priced = s.price_prompt_per_mtok > 0 or s.price_completion_per_mtok > 0
+    priced = metrics.estimate_cost(0, 0) is not None
     out = []
     for prov, model, purpose, calls, pt, ct in rows:
         pt, ct = int(pt or 0), int(ct or 0)
-        est = (pt * s.price_prompt_per_mtok + ct * s.price_completion_per_mtok) / 1e6 if priced else None
+        est = metrics.estimate_cost(pt, ct)
         out.append({"provider": prov, "model": model, "purpose": purpose, "calls": calls, "prompt_tokens": pt,
                     "completion_tokens": ct, "estimated_cost_usd": est})
     return {"usage": out, "note": "Token counts are reported by the provider (measured). Cost is an ESTIMATE from configured "

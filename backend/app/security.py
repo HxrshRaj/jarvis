@@ -6,7 +6,11 @@ import json
 import os
 import time
 
+from fastapi import Request, Response
+
 from app.config import get_settings
+
+COOKIE = "jarvis_session"
 
 
 def hash_password(password: str) -> str:
@@ -51,3 +55,20 @@ def verify_token(token: str) -> str | None:
         return data["sub"] if data["exp"] > time.time() else None
     except Exception:
         return None
+
+
+def session_token(request: Request) -> tuple[str | None, bool]:
+    """(token, came_from_cookie). An explicit Authorization header wins over the cookie."""
+    auth = request.headers.get("authorization")
+    if auth is not None:
+        return (auth[7:].strip() or None if auth.lower().startswith("bearer ") else None), False
+    return request.cookies.get(COOKIE), True
+
+
+def set_session_cookie(response: Response, token: str) -> None:
+    s = get_settings()
+    response.set_cookie(COOKIE, token, max_age=s.token_ttl_seconds, httponly=True, secure=s.cookie_secure, samesite="lax", path="/")
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(COOKIE, httponly=True, secure=get_settings().cookie_secure, samesite="lax", path="/")

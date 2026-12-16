@@ -9,6 +9,7 @@ import base64
 import json
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, Protocol
@@ -49,6 +50,48 @@ class LLMProvider(Protocol):
 # Usage accounting: the app installs a sink that persists rows; contextvar carries who/why.
 usage_sink: Callable[[dict], None] | None = None
 usage_context: ContextVar[dict] = ContextVar("usage_context", default={})
+
+
+@contextmanager
+def _observed(provider: str, model: str):
+    """One span and one metrics entry per model call. Yields a function that records the provider's token counts."""
+    from app.services import metrics, telemetry
+
+    ctx = usage_context.get()
+    purpose, started = ctx.get("purpose", "chat"), time.perf_counter()
+    with telemetry.span(f"chat {model}", **{"gen_ai.operation.name": "chat", "gen_ai.provider.name": provider,
+                                            "gen_ai.request.model": model, "jarvis.purpose": purpose}) as span:
+        outcome = "error"
+
+        def record(usage: dict | None) -> None:
+            if not usage:
+                return
+            _record_usage(provider, model, usage)
+            pt, ct = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+            cost = metrics.estimate_cost(pt, ct)
+            span.set_attributes({"gen_ai.usage.input_tokens": pt, "gen_ai.usage.output_tokens": ct})
+            metrics.LLM_TOKENS.inc(provider, model, "prompt", by=pt)
+            metrics.LLM_TOKENS.inc(provider, model, "completion", by=ct)
+            if cost is not None:
+                span.set_attribute("jarvis.estimated_cost_usd", cost)
+                metrics.LLM_COST.inc(provider, model, by=cost)
+            if (totals := ctx.get("totals")) is not None:  # per-request totals shown with the task
+                totals["prompt_tokens"] += pt
+                totals["completion_tokens"] += ct
+
+        try:
+            yield record
+            outcome = "ok"
+        except GeneratorExit:  # the consumer stopped reading (user cancelled)
+            outcome = "cancelled"
+            raise
+        finally:
+            seconds = time.perf_counter() - started
+            metrics.LLM_REQUESTS.inc(provider, model, purpose, outcome)
+            metrics.LLM_SECONDS.observe(seconds, provider, model)
+            if (totals := ctx.get("totals")) is not None:
+                totals["calls"] += 1
+                totals["seconds"] = round(totals["seconds"] + seconds, 3)
 
 
 def _record_usage(provider: str, model: str, usage: dict | None) -> None:
@@ -145,19 +188,20 @@ class OpenAICompatProvider:
         return self._message(body).get("content") or ""
 
     def _message(self, body: dict) -> dict:
-        try:
-            for attempt in (0, 1):
-                r = httpx.post(f"{self.base_url}/chat/completions", json=body, headers=self._headers(), timeout=self.timeout)
-                wait = _retry_after(r)
-                if attempt or wait is None:
-                    break
-                time.sleep(wait)
-            r.raise_for_status()
-            data = r.json()
-            _record_usage(self.name, body["model"], data.get("usage"))
-            return data["choices"][0]["message"]
-        except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
-            raise LLMError(_describe_failure(e)) from e
+        with _observed(self.name, body["model"]) as record:
+            try:
+                for attempt in (0, 1):
+                    r = httpx.post(f"{self.base_url}/chat/completions", json=body, headers=self._headers(), timeout=self.timeout)
+                    wait = _retry_after(r)
+                    if attempt or wait is None:
+                        break
+                    time.sleep(wait)
+                r.raise_for_status()
+                data = r.json()
+                record(data.get("usage"))
+                return data["choices"][0]["message"]
+            except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
+                raise LLMError(_describe_failure(e)) from e
 
     def call_tools(self, system: str, user: str, tools: list[dict]) -> list[ToolCall]:
         """Native function calling. Returns the proposed calls (possibly none); the caller validates every one."""
@@ -178,6 +222,10 @@ class OpenAICompatProvider:
     def stream(self, system: str, user: str) -> Iterator[str]:
         body = {"model": self.model, "temperature": 0, "stream": True, "stream_options": {"include_usage": True},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        with _observed(self.name, self.model) as record:
+            yield from self._read_stream(body, record)
+
+    def _read_stream(self, body: dict, record) -> Iterator[str]:
         try:
             for attempt in (0, 1):
                 with httpx.stream("POST", f"{self.base_url}/chat/completions", json=body, headers=self._headers(),
@@ -193,7 +241,7 @@ class OpenAICompatProvider:
                         chunk = json.loads(line[5:])
                         if chunk.get("error"):
                             raise LLMError("provider failed while streaming")
-                        _record_usage(self.name, self.model, chunk.get("usage"))
+                        record(chunk.get("usage"))
                         for choice in chunk.get("choices") or []:
                             if text := (choice.get("delta") or {}).get("content"):
                                 yield text

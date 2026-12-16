@@ -1,15 +1,20 @@
 import { z } from "zod";
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const TOKEN_KEY = "jarvis.token";
+// Requests go to the UI's own origin and Next.js forwards /api to the backend (next.config.mjs). That makes the session
+// an httpOnly, same-site cookie which page scripts cannot read. An explicit bearer token is optional and memory-only.
+let bearer: string | null = null;
+export const getToken = (): string | null => bearer;
+export const setToken = (t: string | null) => { bearer = t; };
 
-// Session token lives in localStorage (documented trade-off: XSS-readable; see docs/SECURITY.md).
-export const getToken = (): string | null => {
-  try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
-};
-export const setToken = (t: string | null) => {
-  try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* storage unavailable */ }
-};
+/** Required by the backend on every cookie-authenticated write; other sites cannot set it (CSRF protection). */
+const authHeaders = (): Record<string, string> => ({ "X-Jarvis-CSRF": "1", ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) });
+
+export const SIGNED_OUT = "jarvis:signed-out";
+function checkSession(status: number) {
+  if (status !== 401) return;
+  setToken(null);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SIGNED_OUT));
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -53,14 +58,13 @@ export type TaskT = z.infer<typeof Task>;
 export const TERMINAL = ["succeeded", "failed", "cancelled", "partially_completed"];
 
 async function call<T extends z.ZodTypeAny>(schema: T, path: string, init: RequestInit = {}): Promise<z.infer<T>> {
-  const token = getToken();
   let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, {
+    res = await fetch(path, {
       ...init,
       headers: {
         ...(init.body instanceof FormData ? {} : { "Content-Type": "application/json" }),  // browser sets the multipart boundary
-        ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init.headers,
+        ...authHeaders(), ...init.headers,
       },
     });
   } catch {
@@ -69,27 +73,28 @@ async function call<T extends z.ZodTypeAny>(schema: T, path: string, init: Reque
   if (!res.ok) {
     let detail = res.statusText;
     try { const j = await res.json(); if (typeof j.detail === "string") detail = j.detail; else if (Array.isArray(j.detail)) detail = "Invalid input"; } catch { /* non-JSON */ }
-    if (res.status === 401) setToken(null);
+    checkSession(res.status);
     throw new ApiError(res.status, detail);
   }
   return schema.parse(await res.json());
 }
 async function callVoid(path: string, init: RequestInit): Promise<void> {
-  const token = getToken();
-  const res = await fetch(`${API_URL}${path}`, { ...init, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+  const res = await fetch(path, { ...init, headers: authHeaders() });
+  checkSession(res.status);
   if (!res.ok) throw new ApiError(res.status, res.statusText);
 }
 const post = (body?: unknown): RequestInit => ({ method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
 /** Server-sent events for one task. fetch (not EventSource) so the request carries the same credentials as every other call. */
 export function openTaskStream(id: string, signal: AbortSignal): Promise<Response> {
-  const token = getToken();
-  return fetch(`${API_URL}/api/v1/tasks/${id}/events`, { signal, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  return fetch(`/api/v1/tasks/${id}/events`, { signal, headers: authHeaders() });
 }
 
 export const api = {
   auth: (mode: "login" | "register", email: string, password: string) =>
     call(z.object({ access_token: z.string() }), `/api/v1/auth/${mode}`, post({ email, password })),
+  me: () => call(z.object({ email: z.string() }), "/api/v1/auth/me"),
+  logout: () => callVoid("/api/v1/auth/logout", { method: "POST" }),
   chat: (message: string, conversation_id?: string) =>
     call(z.object({ conversation_id: z.string(), task_id: z.string() }), "/api/v1/chat", post({ message, conversation_id, idempotency_key: crypto.randomUUID() })),
   task: (id: string) => call(Task, `/api/v1/tasks/${id}`),
@@ -125,7 +130,7 @@ export const api = {
   lookAtThis: (image: File, question: string) => { const f = new FormData(); f.append("image", image); f.append("question", question); return call(z.object({ answer: z.string(), stored: z.boolean(), note: z.string() }), "/api/v1/vision/analyze", { method: "POST", body: f }); },
   transcribe: (audio: Blob) => { const f = new FormData(); f.append("audio", audio, "speech.webm"); return call(z.object({ text: z.string() }), "/api/v1/voice/transcribe", { method: "POST", body: f }); },
   speak: async (text: string): Promise<Blob> => {
-    const res = await fetch(`${API_URL}/api/v1/voice/speak`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken() ?? ""}` }, body: JSON.stringify({ text }) });
+    const res = await fetch(`/api/v1/voice/speak`, { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify({ text }) });
     if (!res.ok) throw new ApiError(res.status, "Speech synthesis is not available");
     return res.blob();
   },

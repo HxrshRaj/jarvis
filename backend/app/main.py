@@ -1,8 +1,7 @@
-import hashlib
+import asyncio
+import hmac
 import logging
-import threading
 import time
-from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
@@ -12,48 +11,43 @@ from sqlalchemy import text
 
 from app.api.routes import router
 from app.api.routes_extra import router as extra_router
-from app.services import embeddings, metrics
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db import session_factory
 from app.llm.providers import get_provider
+from app.security import session_token, verify_token
+from app.services import embeddings, metrics, telemetry
 from app.services.engine import engine
+from app.services.ratelimit import RateLimiter, make_limiter
 
+DEV_SECRET = Settings.model_fields["secret_key"].default
 logging.basicConfig(level=logging.INFO, format='{"t":"%(asctime)s","lvl":"%(levelname)s","log":"%(name)s","msg":"%(message)s"}')
-
-
-class RateLimiter:
-    """Sliding-window limiter, in-process. Replace with Redis when running multiple workers."""
-
-    def __init__(self):
-        self.hits: dict[str, deque] = defaultdict(deque)
-        self.lock = threading.Lock()
-
-    def allow(self, key: str, limit: int, window: float = 60.0) -> bool:
-        now = time.monotonic()
-        with self.lock:
-            q = self.hits[key]
-            while q and q[0] < now - window:
-                q.popleft()
-            if len(q) >= limit:
-                return False
-            q.append(now)
-            return True
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    telemetry.setup()
     metrics.install_usage_sink()
     session_factory()  # lazy: creates the engine+tables once unless already initialised
     engine.recover_interrupted()
     embeddings.warm_up()
     yield
     engine.wait_idle(5)
+    telemetry.flush()
+
+
+def _metrics_allowed(request: Request) -> bool:
+    cfg = get_settings()
+    if cfg.metrics_token:
+        return hmac.compare_digest(request.headers.get("authorization", "").encode(), f"Bearer {cfg.metrics_token}".encode())
+    return cfg.secret_key == DEV_SECRET  # no token: open on a developer's machine only
 
 
 def create_app() -> FastAPI:
     s = get_settings()
-    app = FastAPI(title="JARVIS API", version="0.1.0", lifespan=lifespan)
-    app.state.limiter = RateLimiter()
+    # Newer FastAPI versions trace by themselves and put raw paths and query strings (search text, file names) into spans.
+    # The middleware below records route templates instead.
+    app = FastAPI(title="JARVIS API", version="0.1.0", lifespan=lifespan, telemetry={"tracing": False})
+    app.state.limiter = make_limiter(s.redis_url)
     app.add_middleware(
         CORSMiddleware, allow_origins=s.cors_origins, allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type"],
@@ -63,35 +57,49 @@ def create_app() -> FastAPI:
     async def limit_and_headers(request: Request, call_next):
         path, cfg = request.url.path, get_settings()
         ip = request.client.host if request.client else "unknown"
+        if cfg.client_ip_header and (forwarded := request.headers.get(cfg.client_ip_header)):
+            ip = forwarded.split(",")[0].strip()
         if path.startswith("/api/") and request.method != "OPTIONS":  # CORS preflights are not API usage
-            if path.startswith("/api/v1/auth/"):  # brute-force protection: strict, per client IP
-                allowed = app.state.limiter.allow(f"auth:{ip}", cfg.auth_rate_limit_per_minute)
-            else:  # general usage: per bearer token (so one busy tab/NAT does not starve others), else per IP
-                auth = request.headers.get("authorization")
-                key = "tok:" + hashlib.sha256(auth.encode()).hexdigest()[:24] if auth else f"ip:{ip}"
-                allowed = app.state.limiter.allow(key, cfg.rate_limit_per_minute)
+            if path in ("/api/v1/auth/login", "/api/v1/auth/register"):  # brute-force protection: strict, per client IP
+                key, limit = f"auth:{ip}", cfg.auth_rate_limit_per_minute
+            else:  # general usage: per signed-in user, else per IP. Invalid tokens count as "not signed in".
+                token, _ = session_token(request)
+                user_id = verify_token(token) if token else None
+                key = f"user:{user_id}" if user_id else f"ip:{ip}"
+                limit = cfg.rate_limit_per_minute
+            limiter = app.state.limiter
+            allowed = limiter.allow(key, limit) if isinstance(limiter, RateLimiter) else await asyncio.to_thread(limiter.allow, key, limit)
             if not allowed:
                 return JSONResponse({"detail": "Rate limit exceeded"}, status_code=429, headers={"Retry-After": "60"})
         started = time.perf_counter()
-        response = await call_next(request)
-        route = request.scope.get("route")
-        metrics.observe_request(request.method, getattr(route, "path", "unmatched"), response.status_code,
-                                time.perf_counter() - started)
+        if path.startswith("/api/") and not path.endswith("/events"):
+            with telemetry.span(request.method, **{"http.request.method": request.method}) as span:
+                response = await call_next(request)
+                route_path = getattr(request.scope.get("route"), "path", "unmatched")
+                span.update_name(f"{request.method} {route_path}")  # the template, so ids never reach the trace
+                span.set_attributes({"http.route": route_path, "http.response.status_code": response.status_code})
+        else:
+            response = await call_next(request)
+            route_path = getattr(request.scope.get("route"), "path", "unmatched")
+        metrics.observe_request(request.method, route_path, response.status_code, time.perf_counter() - started)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
     @app.exception_handler(Exception)
     async def unhandled(_: Request, exc: Exception):
-        logging.getLogger("jarvis").exception("unhandled error")
+        logging.getLogger("jarvis").exception("unhandled error", exc_info=exc)
         return JSONResponse({"detail": "Internal server error"}, status_code=500)  # no internals leaked
 
+    @app.get("/healthz")
     @app.get("/health")
     def health():
         return {"status": "ok"}
 
     @app.get("/metrics", include_in_schema=False)
-    def prometheus():
+    def prometheus(request: Request):
+        if not _metrics_allowed(request):
+            return JSONResponse({"detail": "Set JARVIS_METRICS_TOKEN and send it as a bearer token"}, status_code=401)
         return Response(metrics.render(), media_type="text/plain; version=0.0.4")
 
     @app.get("/health/ready")

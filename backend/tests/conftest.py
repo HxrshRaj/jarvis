@@ -6,6 +6,8 @@ import pytest
 # Unit tests use the deterministic embedder (no downloads). Run the same suite on the real models with
 # JARVIS_EMBEDDER=neural; tests/test_neural_retrieval.py always uses them.
 os.environ.setdefault("JARVIS_EMBEDDER", "hashed")
+# Engine tests run tiny trusted pytest projects directly; tests/test_isolation.py covers the sandboxes.
+os.environ.setdefault("JARVIS_SANDBOX", "host")
 
 from fastapi.testclient import TestClient
 
@@ -39,6 +41,7 @@ def client(tmp_path, workspace):
 def make_user(client, email="a@example.com"):
     r = client.post("/api/v1/auth/register", json={"email": email, "password": "correct-horse-battery"})
     assert r.status_code == 201, r.text
+    client.cookies.clear()  # these tests act as API clients with a bearer token; tests/test_hardening.py covers the cookie
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 

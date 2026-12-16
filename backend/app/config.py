@@ -1,13 +1,14 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="JARVIS_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="JARVIS_", env_file=".env", extra="ignore", populate_by_name=True)
 
     database_url: str = f"sqlite:///{(ROOT / 'backend' / 'jarvis.db').as_posix()}"
     # Used to sign session tokens. MUST be overridden outside local development.
@@ -19,6 +20,10 @@ class Settings(BaseSettings):
     max_file_bytes: int = 256 * 1024
     command_timeout_seconds: int = 60
     max_output_chars: int = 20_000
+    # Where approved test runners execute: auto | docker | sidecar | host (see app/tools/isolation.py)
+    sandbox: str = "auto"
+    sandbox_url: str = ""
+    sandbox_image: str = "jarvis-sandbox"
     max_plan_steps: int = 8
     # LLM provider: "mock" (deterministic, offline), "groq" (free API), "ollama" (local) or "openai_compat" (any other URL)
     llm_provider: str = "mock"
@@ -44,8 +49,15 @@ class Settings(BaseSettings):
     model_threads: int = 2
     router: str = "rules"  # "rules" | "model" (use trained classifier when confident)
     router_model: str = "sklearn"  # "sklearn" | "torch"
-    rate_limit_per_minute: int = 600  # per bearer token (the UI polls task state every ~0.7s)
+    rate_limit_per_minute: int = 600  # per signed-in user, else per client IP
     auth_rate_limit_per_minute: int = 20  # per client IP, login/register only
+    login_rate_limit_per_minute: int = 10  # per account, from any address
+    # Shared rate limits across replicas, e.g. Upstash's free tier. Empty = in-process.
+    redis_url: str = Field(default="", validation_alias=AliasChoices("REDIS_URL", "JARVIS_REDIS_URL"))
+    # Header in which a trusted proxy passes the client's address. Only set it behind that proxy: clients could forge it.
+    client_ip_header: str = ""
+    cookie_secure: bool = False  # set to true whenever the UI is served over HTTPS
+    metrics_token: str = ""  # bearer token for /metrics; without one it is only served in local development
 
 
 # (base URL, default model, minimum timeout in seconds: local CPU inference is slow)

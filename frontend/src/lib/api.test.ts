@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, getToken, setToken } from "./api";
+import { api, ApiError, getToken, setToken, SIGNED_OUT } from "./api";
 
 describe("api client", () => {
-  beforeEach(() => { localStorage.clear(); });
+  beforeEach(() => { localStorage.clear(); setToken(null); });
   afterEach(() => vi.unstubAllGlobals());
 
   it("reports an unreachable backend clearly", async () => {
@@ -15,6 +15,26 @@ describe("api client", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Not authenticated" }), { status: 401 })));
     await expect(api.tools()).rejects.toBeInstanceOf(ApiError);
     expect(getToken()).toBeNull();
+  });
+
+  it("announces a lost session and never writes a token to storage", async () => {
+    const lost = vi.fn();
+    window.addEventListener(SIGNED_OUT, lost);
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response("{}", { status: 401 })));
+    setToken("abc");
+    await expect(api.tools()).rejects.toBeInstanceOf(ApiError);
+    await expect(api.deleteMemory("m")).rejects.toBeInstanceOf(ApiError);
+    window.removeEventListener(SIGNED_OUT, lost);
+    expect(lost).toHaveBeenCalledTimes(2);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("calls its own origin and sends the CSRF header, with no token in script-readable headers", async () => {
+    const f = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", f);
+    await api.logout();
+    expect(f.mock.calls[0][0]).toBe("/api/v1/auth/logout");
+    expect((f.mock.calls[0][1] as RequestInit).headers).toEqual({ "X-Jarvis-CSRF": "1" });
   });
 
   it("validates responses against the schema", async () => {

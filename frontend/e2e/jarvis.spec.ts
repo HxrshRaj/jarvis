@@ -117,3 +117,30 @@ test("task progress is pushed over SSE, not polled", async ({ page }) => {
   expect(streams).toBe(1);
   expect(polls).toBeLessThanOrEqual(2);
 });
+
+test("session is an httpOnly cookie: unreadable by scripts, survives reload, ends on sign-out", async ({ page, context }) => {
+  await register(page);
+  const cookie = (await context.cookies()).find((c) => c.name === "jarvis_session");
+  expect(cookie).toMatchObject({ httpOnly: true, sameSite: "Lax" });
+  const readable = await page.evaluate(() => document.cookie + JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
+  expect(readable).not.toContain(cookie!.value);
+  expect(readable).not.toContain("jarvis_session");
+  // A request without the CSRF header (as another site would send) is refused.
+  expect(await page.evaluate(() => fetch("/api/v1/memories", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then((r) => r.status))).toBe(403);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Conversation" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("form", { name: "Sign in" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("form", { name: "Sign in" })).toBeVisible();
+});
+
+test("approved tests run in the sandbox, not in the backend", async ({ page }) => {
+  test.skip(!!process.env.E2E_NO_SANDBOX, "stack runs without the sandbox service");
+  await register(page);
+  await ask(page, "run the tests");
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByText(/exited with code 0/).first()).toBeVisible({ timeout: 30_000 });
+  await page.getByText("Output", { exact: true }).first().click();
+  await expect(page.getByText(/"sandbox": ?"sidecar"/)).toBeVisible();
+});

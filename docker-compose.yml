@@ -17,10 +17,15 @@ services:
     build: ./backend
     depends_on:
       db: { condition: service_healthy }
+      sandbox: { condition: service_started }
     environment:
       JARVIS_DATABASE_URL: postgresql+psycopg://jarvis:${POSTGRES_PASSWORD}@db:5432/jarvis
       JARVIS_SECRET_KEY: ${JARVIS_SECRET_KEY:?set JARVIS_SECRET_KEY in .env}
       JARVIS_CORS_ORIGINS: '["http://localhost:3000"]'
+      JARVIS_SANDBOX_URL: http://sandbox:9000   # approved test runners run there, not in this container
+      JARVIS_METRICS_TOKEN: ${JARVIS_METRICS_TOKEN:-}
+      REDIS_URL: ${REDIS_URL:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       JARVIS_EMBEDDER: ${JARVIS_EMBEDDER:-neural}
       JARVIS_LLM_PROVIDER: ${JARVIS_LLM_PROVIDER:-mock}
       JARVIS_LLM_BASE_URL: ${JARVIS_LLM_BASE_URL:-}   # Ollama on the host: http://host.docker.internal:11434/v1
@@ -29,15 +34,35 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - ./workspace:/workspace   # the ONLY host directory tools can touch
+    networks: [default, sandbox]
     ports: ["127.0.0.1:8000:8000"]
+
+  sandbox:   # runs untrusted project code: no internet, no secrets, read-only, limited CPU/memory/processes
+    build: ./sandbox
+    image: jarvis-sandbox
+    networks: [sandbox]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 128
+    volumes:
+      - ./workspace:/workspace:ro
 
   frontend:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000
+        BACKEND_URL: http://backend:8000
     depends_on: [backend]
     ports: ["127.0.0.1:3000:3000"]
+
+networks:
+  sandbox:
+    internal: true   # no route to the internet or the host
 
 volumes:
   pgdata:

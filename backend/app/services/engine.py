@@ -6,6 +6,7 @@ input/output against typed schemas, persists every transition and audits every t
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import threading
@@ -23,7 +24,7 @@ from app.ml.router import route_request
 from app.models import (
     TERMINAL, AuditEvent, Message, StepStatus, Task, TaskStatus, TaskStep,
 )
-from app.services import stream
+from app.services import metrics, stream, telemetry
 from app.services.planner import PlanError, make_plan, rule_plan
 from app.tools.registry import ToolContext, ToolError, TransientToolError, get_registry
 
@@ -80,7 +81,8 @@ class TaskEngine:
                 return False
             self._active.add(task_id)
             self._cancels[task_id] = threading.Event()
-        self._pool.submit(self._run_guarded, task_id)
+        # copy_context: the task joins the trace of the request that started it
+        self._pool.submit(contextvars.copy_context().run, self._run_guarded, task_id)
         return True
 
     def cancel(self, task_id: str) -> None:
@@ -112,7 +114,8 @@ class TaskEngine:
     # ---- internals ---------------------------------------------------------------------
     def _run_guarded(self, task_id: str) -> None:
         try:
-            self._run(task_id)
+            with telemetry.span("task.run", **{"jarvis.task.id": task_id}) as span:
+                self._run(task_id, span)
         except Exception as e:  # last-resort: never leave a task stuck in "running"
             log.exception("task %s crashed", task_id)
             with session_factory()() as db:
@@ -135,55 +138,82 @@ class TaskEngine:
         t = db.get(Task, task_id)
         return t is None or t.status == TaskStatus.CANCELLED.value
 
-    def _run(self, task_id: str) -> None:
+    @staticmethod
+    def _record_usage(db, task_id: str, totals: dict, span) -> None:
+        """Model usage of this run, added to earlier runs of the same task (approval pauses split a task into several)."""
+        db.expire_all()
+        task = db.get(Task, task_id)
+        if task is None:
+            return
+        span.set_attributes({"jarvis.task.status": task.status, "jarvis.task.route": task.route})
+        if not totals["calls"]:
+            return
+        cost = metrics.estimate_cost(totals["prompt_tokens"], totals["completion_tokens"])
+        span.set_attributes({f"jarvis.llm.{k}": v for k, v in totals.items()} | ({} if cost is None else {"jarvis.estimated_cost_usd": cost}))
+        before = (task.verification or {}).get("usage") or {}
+        usage = {k: round(v + before.get(k, 0), 3) for k, v in totals.items()}
+        usage["estimated_cost_usd"] = None if cost is None else cost + (before.get("estimated_cost_usd") or 0)
+        task.verification = {**(task.verification or {}), "usage": usage}
+        db.commit()
+
+    def _run(self, task_id: str, span) -> None:
+        totals = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
+        with session_factory()() as db:
+            try:
+                self._run_steps(db, task_id, totals)
+            finally:
+                self._record_usage(db, task_id, totals, span)
+
+    def _run_steps(self, db, task_id: str, totals: dict) -> None:
         settings = get_settings()
         registry = get_registry()
         ev = self._cancels[task_id]
-        with session_factory()() as db:
-            task = db.get(Task, task_id)
-            if task is None or task.status in TERMINAL:
-                return
-            task.status = TaskStatus.RUNNING.value
-            db.commit()
-            usage_context.set({"user_id": task.user_id, "purpose": "task"})
+        task = db.get(Task, task_id)
+        if task is None or task.status in TERMINAL:
+            return
+        task.status = TaskStatus.RUNNING.value
+        db.commit()
+        usage_context.set({"user_id": task.user_id, "purpose": "task", "totals": totals})
 
-            if not task.steps and not (task.verification or {}).get("planned"):
-                if not self._plan(db, task, registry):
-                    return
-            if not task.steps:
+        if not task.steps and not (task.verification or {}).get("planned"):
+            if not self._plan(db, task, registry):
+                return
+        if not task.steps:
+            self._direct_answer(db, task, ev)
+            return
+
+        ctx = ToolContext(
+            user_id=task.user_id, workspace=settings.workspace_root, cancel=ev, db=session_factory(),
+            max_file_bytes=settings.max_file_bytes, max_output_chars=settings.max_output_chars,
+            command_timeout=settings.command_timeout_seconds,
+        )
+        for step in task.steps:
+            if step.status in (StepStatus.SUCCEEDED.value, StepStatus.REJECTED.value, StepStatus.FAILED.value):
+                continue
+            if self._cancelled(db, task_id, ev):
+                return  # cancel() already finalised the task
+            spec = registry.get(step.tool)
+            if step.requires_approval and not step.approved:
+                step.status = StepStatus.AWAITING_APPROVAL.value
+                task.status = TaskStatus.AWAITING_APPROVAL.value
+                audit(db, task.user_id, "step.approval_requested", step.id, tool=step.tool, args=step.args)
+                db.commit()
+                return  # thread released; approve() resubmits
+            self._exec_step(db, task, step, spec, ctx)
+        if not self._cancelled(db, task_id, ev):
+            if _memory_detour(task):
                 self._direct_answer(db, task, ev)
-                return
-
-            ctx = ToolContext(
-                user_id=task.user_id, workspace=settings.workspace_root, cancel=ev, db=session_factory(),
-                max_file_bytes=settings.max_file_bytes, max_output_chars=settings.max_output_chars,
-                command_timeout=settings.command_timeout_seconds,
-            )
-            for step in task.steps:
-                if step.status in (StepStatus.SUCCEEDED.value, StepStatus.REJECTED.value, StepStatus.FAILED.value):
-                    continue
-                if self._cancelled(db, task_id, ev):
-                    return  # cancel() already finalised the task
-                spec = registry.get(step.tool)
-                if step.requires_approval and not step.approved:
-                    step.status = StepStatus.AWAITING_APPROVAL.value
-                    task.status = TaskStatus.AWAITING_APPROVAL.value
-                    audit(db, task.user_id, "step.approval_requested", step.id, tool=step.tool, args=step.args)
-                    db.commit()
-                    return  # thread released; approve() resubmits
-                self._exec_step(db, task, step, spec, ctx)
-            if not self._cancelled(db, task_id, ev):
-                if _memory_detour(task):
-                    self._direct_answer(db, task, ev)
-                else:
-                    self._finalise(db, task)
+            else:
+                self._finalise(db, task)
 
     def _plan(self, db, task: Task, registry) -> bool:
         provider = get_provider()
         decision = route_request(task.request)
         task.route = decision.route
         try:
-            result = make_plan(task.request, registry, provider)
+            with telemetry.span("task.plan") as span:
+                result = make_plan(task.request, registry, provider)
+                span.set_attributes({"jarvis.plan.source": result.source, "jarvis.plan.steps": len(result.plan.steps)})
         except PlanError as e:
             task.status = TaskStatus.FAILED.value
             task.error = f"could not build a valid plan: {e}"
@@ -240,6 +270,12 @@ class TaskEngine:
         db.commit()
 
     def _exec_step(self, db, task: Task, step: TaskStep, spec, ctx: ToolContext) -> None:
+        with telemetry.span(f"tool.{step.tool}", **{"jarvis.tool.name": step.tool}) as span:
+            self._execute(db, task, step, spec, ctx)
+            span.set_attributes({"jarvis.tool.status": step.status, "jarvis.tool.attempts": step.attempts})
+        metrics.TOOL_RUNS.inc(step.tool, "ok" if step.status == StepStatus.SUCCEEDED.value else "error")
+
+    def _execute(self, db, task: Task, step: TaskStep, spec, ctx: ToolContext) -> None:
         step.status = StepStatus.RUNNING.value
         step.started_at = _now()
         db.commit()
@@ -252,7 +288,7 @@ class TaskEngine:
                 if spec is None or not spec.available:
                     raise ToolError("tool unavailable")
                 args = spec.input_model.model_validate(step.args)  # re-validate: never trust stored/LLM args
-                fut = self._tool_pool.submit(spec.handler, args, ctx)
+                fut = self._tool_pool.submit(contextvars.copy_context().run, spec.handler, args, ctx)
                 try:
                     raw = fut.result(timeout=spec.timeout)
                 except FutureTimeout:
