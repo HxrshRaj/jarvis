@@ -364,7 +364,8 @@ def register_builtin(reg: ToolRegistry) -> None:
                           precheck=lambda a: validate_command(a.argv)))
     reg.register(ToolSpec("search_documents", "Hybrid (BM25 + embedding) search over the user's uploaded documents.",
                           DocSearchIn, DocSearchOut, search_documents_tool, permissions=["documents.read"]))
-    reg.register(ToolSpec("search_memory", "Search the user's saved memories (empty if memory is disabled).",
+    reg.register(ToolSpec("search_memory", "Search facts the user saved about themselves. Only for questions about the user, never for "
+                          "general knowledge (empty if memory is disabled).",
                           MemSearchIn, MemSearchOut, search_memory_tool, permissions=["memory.read"]))
     reg.register(ToolSpec("save_memory", "Save a user-approved memory (preference, project note or fact). Secrets are refused.",
                           SaveMemIn, SaveMemOut, save_memory_tool, permissions=["memory.write"], risk="medium",

@@ -18,12 +18,13 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.db import session_factory
-from app.llm.providers import LLMError, get_provider, usage_context
+from app.llm.providers import LLMError, generate, get_provider, usage_context
 from app.ml.router import route_request
 from app.models import (
     TERMINAL, AuditEvent, Message, StepStatus, Task, TaskStatus, TaskStep,
 )
-from app.services.planner import PlanError, make_plan
+from app.services import stream
+from app.services.planner import PlanError, make_plan, rule_plan
 from app.tools.registry import ToolContext, ToolError, TransientToolError, get_registry
 
 log = logging.getLogger("jarvis.engine")
@@ -36,6 +37,31 @@ def _now() -> datetime:
 
 def audit(db, user_id, action, resource="", outcome="ok", **detail) -> None:
     db.add(AuditEvent(user_id=user_id, action=action, resource=resource, outcome=outcome, detail=detail))
+
+
+def _as_question(request: str) -> str:
+    """"search my documents for X" is a command; small models answer it with "not in the sources". Ask about X instead."""
+    step = next((s for s in rule_plan(request).steps if s.tool == "search_documents"), None)
+    return f"What do the sources say about {step.args['query']}?" if step else request
+
+
+def _memory_detour(task: Task) -> bool:
+    """The model searched memories for a question that did not ask for that, and found nothing.
+
+    "0 memories" is useless as an answer to "why is the sky blue", so such a task gets a direct answer instead. An explicit
+    "what do you remember about ..." still reports that nothing was found. Document searches never take this path: an
+    answer from general knowledge must not look like it came from the user's documents.
+    """
+    return (
+        (task.verification or {}).get("plan_source") in ("llm_tools", "llm")
+        and all(s.tool == "search_memory" and s.status == StepStatus.SUCCEEDED.value and not (s.output or {}).get("memories")
+                for s in task.steps)
+        and not any(s.tool == "search_memory" for s in rule_plan(task.request).steps)
+    )
+
+
+class _Cancelled(Exception):
+    pass
 
 
 class TaskEngine:
@@ -97,6 +123,7 @@ class TaskEngine:
                     audit(db, t.user_id, "task.crash", task_id, "error", error=type(e).__name__)
                     db.commit()
         finally:
+            stream.finish(task_id)
             with self._lock:
                 self._active.discard(task_id)
                 self._cancels.pop(task_id, None)
@@ -124,7 +151,7 @@ class TaskEngine:
                 if not self._plan(db, task, registry):
                     return
             if not task.steps:
-                self._direct_answer(db, task)
+                self._direct_answer(db, task, ev)
                 return
 
             ctx = ToolContext(
@@ -146,7 +173,10 @@ class TaskEngine:
                     return  # thread released; approve() resubmits
                 self._exec_step(db, task, step, spec, ctx)
             if not self._cancelled(db, task_id, ev):
-                self._finalise(db, task)
+                if _memory_detour(task):
+                    self._direct_answer(db, task, ev)
+                else:
+                    self._finalise(db, task)
 
     def _plan(self, db, task: Task, registry) -> bool:
         provider = get_provider()
@@ -175,17 +205,33 @@ class TaskEngine:
         db.refresh(task)
         return True
 
-    def _direct_answer(self, db, task: Task) -> None:
+    def _direct_answer(self, db, task: Task, ev: threading.Event) -> None:
         provider = get_provider()
+        task_id = task.id
+
+        def on_delta(delta: str) -> None:
+            if ev.is_set():
+                raise _Cancelled
+            stream.push(task_id, delta)
+
+        stream.start(task_id, "answer")
         try:
-            text = provider.complete(
+            text = generate(
+                provider,
                 "You are JARVIS, a concise personal assistant. If you are unsure, say so. Do not claim to have "
-                "performed any action or used any tool.", task.request)
+                "performed any action or used any tool.", task.request, on_delta)
+            if self._cancelled(db, task_id, ev):
+                return
             task.status = TaskStatus.SUCCEEDED.value
             task.summary = text
-            task.verification = {**(task.verification or {}), "tools_used": [], "all_passed": None,
-                                 "note": "Direct model answer. No tools were used and nothing was verified."}
+            task.verification = {**(task.verification or {}), "tools_used": [s.tool for s in task.steps], "all_passed": None,
+                                 "note": "Direct model answer. " + ("Nothing relevant was saved in memory" if task.steps
+                                         else "No tools were used") + " and nothing was verified."}
+        except _Cancelled:
+            return  # cancel() already finalised the task
         except LLMError as e:
+            if self._cancelled(db, task_id, ev):
+                return
             task.status = TaskStatus.FAILED.value
             task.error = str(e)
             text = f"The language-model provider failed ({e}). Nothing was done."
@@ -285,7 +331,11 @@ class TaskEngine:
         from app.agents.rag_graph import answer_with_citations
 
         try:
-            return answer_with_citations(task.request, step.output["hits"], get_provider())
+            def on_draft():  # shown as a draft until its citations are verified; a rejected draft is withdrawn
+                stream.start(task.id, "draft")
+                return lambda delta: stream.push(task.id, delta)
+
+            return answer_with_citations(_as_question(task.request), step.output["hits"], get_provider(), on_draft)
         except Exception:  # never let answer synthesis break a task whose tools succeeded
             log.exception("rag answer failed")
             return None

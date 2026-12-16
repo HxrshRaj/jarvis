@@ -23,9 +23,10 @@ services:
       JARVIS_CORS_ORIGINS: '["http://localhost:3000"]'
       JARVIS_EMBEDDER: ${JARVIS_EMBEDDER:-neural}
       JARVIS_LLM_PROVIDER: ${JARVIS_LLM_PROVIDER:-mock}
-      JARVIS_LLM_BASE_URL: ${JARVIS_LLM_BASE_URL:-https://api.openai.com/v1}
+      JARVIS_LLM_BASE_URL: ${JARVIS_LLM_BASE_URL:-}   # Ollama on the host: http://host.docker.internal:11434/v1
       JARVIS_LLM_API_KEY: ${JARVIS_LLM_API_KEY:-}
-      JARVIS_LLM_MODEL: ${JARVIS_LLM_MODEL:-gpt-4o-mini}
+      JARVIS_LLM_MODEL: ${JARVIS_LLM_MODEL:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - ./workspace:/workspace   # the ONLY host directory tools can touch
     ports: ["127.0.0.1:8000:8000"]

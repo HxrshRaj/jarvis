@@ -6,12 +6,16 @@ The mock provider is explicit about being unavailable instead of fabricating out
 from __future__ import annotations
 
 import base64
+import json
+import time
+from collections.abc import Iterator
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Callable, Protocol
 
 import httpx
 
-from app.config import get_settings
+from app.config import LLM_PRESETS, get_settings, resolve_llm
 
 
 class LLMError(Exception):
@@ -22,7 +26,15 @@ class ProviderUnavailable(LLMError):
     """The requested capability (vision/stt/tts) is not configured."""
 
 
+@dataclass
+class ToolCall:
+    name: str
+    args: dict
+
+
 class LLMProvider(Protocol):
+    """Providers may also implement `call_tools` (native function calling) and `stream`; callers check with hasattr."""
+
     name: str
     is_real: bool
     supports_vision: bool
@@ -50,6 +62,17 @@ def _record_usage(provider: str, model: str, usage: dict | None) -> None:
             pass
 
 
+def generate(provider: LLMProvider, system: str, user: str, on_delta: Callable[[str], None] | None = None) -> str:
+    """Full completion text, streaming it through `on_delta` on the way when the provider can."""
+    if on_delta is None or not hasattr(provider, "stream"):
+        return provider.complete(system, user)
+    parts = []
+    for delta in provider.stream(system, user):
+        parts.append(delta)
+        on_delta(delta)
+    return "".join(parts)
+
+
 class MockProvider:
     """Offline stand-in. It is NOT an AI model and says so; it never fabricates answers."""
 
@@ -64,7 +87,7 @@ class MockProvider:
         return (
             "No language-model provider is configured, so I can't answer open-ended questions yet. "
             "I can still run tool-based tasks (list/read/search files, statistics, task history, tests). "
-            "Set JARVIS_LLM_PROVIDER=openai_compat and JARVIS_LLM_API_KEY to enable real conversations."
+            "Set JARVIS_LLM_PROVIDER to groq (free API key) or ollama (local) to enable real conversations."
         )
 
     def describe_image(self, image: bytes, mime: str, question: str) -> str:
@@ -77,14 +100,35 @@ class MockProvider:
         raise ProviderUnavailable("no text-to-speech provider is configured")
 
 
+def _describe_failure(e: Exception) -> str:
+    """Error type and HTTP status only: never headers, keys or response bodies."""
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        hint = {401: " (check JARVIS_LLM_API_KEY)", 404: " (check JARVIS_LLM_MODEL)", 429: " (rate limit reached)"}.get(code, "")
+        return f"provider request failed: HTTP {code}{hint}"
+    return f"provider request failed: {type(e).__name__}"
+
+
+def _retry_after(r: httpx.Response) -> float | None:
+    """Seconds to wait before the single retry on a rate limit, or None if waiting would take too long to be useful."""
+    if r.status_code != 429:
+        return None
+    try:
+        wait = float(r.headers.get("retry-after", "2"))
+    except ValueError:
+        return None
+    return wait if wait <= 15 else None
+
+
 class OpenAICompatProvider:
-    """Any OpenAI-compatible endpoint (OpenAI, Ollama, vLLM, LM Studio...)."""
+    """Any OpenAI-compatible endpoint (Groq, Ollama, OpenAI, vLLM, LM Studio...)."""
 
     name = "openai_compat"
     is_real = True
 
     def __init__(self, base_url: str, api_key: str, model: str, timeout: float, *, vision_model: str = "",
-                 stt_model: str = "", tts_model: str = "", tts_voice: str = "alloy"):
+                 stt_model: str = "", tts_model: str = "", tts_voice: str = "alloy", name: str = "openai_compat"):
+        self.name = name
         self.base_url, self.api_key, self.model, self.timeout = base_url.rstrip("/"), api_key, model, timeout
         self.vision_model = vision_model or model
         self.stt_model, self.tts_model, self.tts_voice = stt_model, tts_model, tts_voice
@@ -98,15 +142,64 @@ class OpenAICompatProvider:
         body: dict = {"model": model, "messages": messages, "temperature": 0}
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        return self._message(body).get("content") or ""
+
+    def _message(self, body: dict) -> dict:
         try:
-            r = httpx.post(f"{self.base_url}/chat/completions", json=body, headers=self._headers(), timeout=self.timeout)
+            for attempt in (0, 1):
+                r = httpx.post(f"{self.base_url}/chat/completions", json=body, headers=self._headers(), timeout=self.timeout)
+                wait = _retry_after(r)
+                if attempt or wait is None:
+                    break
+                time.sleep(wait)
             r.raise_for_status()
             data = r.json()
-            _record_usage(self.name, model, data.get("usage"))
-            return data["choices"][0]["message"]["content"] or ""
+            _record_usage(self.name, body["model"], data.get("usage"))
+            return data["choices"][0]["message"]
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
-            # Never include headers/keys in the message.
-            raise LLMError(f"provider request failed: {type(e).__name__}") from e
+            raise LLMError(_describe_failure(e)) from e
+
+    def call_tools(self, system: str, user: str, tools: list[dict]) -> list[ToolCall]:
+        """Native function calling. Returns the proposed calls (possibly none); the caller validates every one."""
+        msg = self._message({"model": self.model, "temperature": 0, "tools": tools, "tool_choice": "auto",
+                             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+        calls = []
+        try:
+            for c in msg.get("tool_calls") or []:
+                args = c["function"].get("arguments") or "{}"
+                args = json.loads(args) if isinstance(args, str) else args
+                if not isinstance(args, dict):
+                    raise ValueError("arguments are not an object")
+                calls.append(ToolCall(str(c["function"]["name"]), args))
+        except (KeyError, TypeError, ValueError) as e:
+            raise LLMError("provider returned malformed tool calls") from e
+        return calls
+
+    def stream(self, system: str, user: str) -> Iterator[str]:
+        body = {"model": self.model, "temperature": 0, "stream": True, "stream_options": {"include_usage": True},
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        try:
+            for attempt in (0, 1):
+                with httpx.stream("POST", f"{self.base_url}/chat/completions", json=body, headers=self._headers(),
+                                  timeout=self.timeout) as r:
+                    wait = _retry_after(r)
+                    if wait is not None and not attempt:
+                        time.sleep(wait)
+                        continue
+                    r.raise_for_status()
+                    for line in r.iter_lines():
+                        if not line.startswith("data:") or line[5:].strip() == "[DONE]":
+                            continue
+                        chunk = json.loads(line[5:])
+                        if chunk.get("error"):
+                            raise LLMError("provider failed while streaming")
+                        _record_usage(self.name, self.model, chunk.get("usage"))
+                        for choice in chunk.get("choices") or []:
+                            if text := (choice.get("delta") or {}).get("content"):
+                                yield text
+                    return
+        except (httpx.HTTPError, KeyError, ValueError) as e:
+            raise LLMError(_describe_failure(e)) from e
 
     def complete(self, system: str, user: str, *, json_mode: bool = False) -> str:
         return self._chat([{"role": "system", "content": system}, {"role": "user", "content": user}], self.model, json_mode)
@@ -157,8 +250,9 @@ def get_provider() -> LLMProvider:
     if _override is not None:
         return _override
     s = get_settings()
-    if s.llm_provider == "openai_compat":
+    if s.llm_provider in LLM_PRESETS:
+        url, model, timeout = resolve_llm(s)
         return OpenAICompatProvider(
-            s.llm_base_url, s.llm_api_key, s.llm_model, s.llm_timeout_seconds,
+            url, s.llm_api_key, model, timeout, name=s.llm_provider,
             vision_model=s.llm_vision_model, stt_model=s.llm_stt_model, tts_model=s.llm_tts_model, tts_voice=s.llm_tts_voice)
     return MockProvider()

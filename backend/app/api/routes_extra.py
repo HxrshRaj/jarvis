@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
-from app.config import get_settings
+from app.config import get_settings, resolve_llm
 from app.db import get_db
 from app.llm.providers import LLMError, ProviderUnavailable, get_provider
 from app.models import Document, LLMUsage, Memory, User
@@ -300,8 +300,9 @@ def capabilities(_: User = Depends(current_user)):
 def provider_view(_: User = Depends(current_user)):
     """Read-only. Secrets are never returned; configuration lives in environment variables."""
     s = get_settings()
-    host = urlparse(s.llm_base_url).netloc if s.llm_provider == "openai_compat" else None
-    return {"provider": s.llm_provider, "endpoint_host": host, "model": s.llm_model if s.llm_provider != "mock" else None,
+    url, model, _t = resolve_llm(s)
+    host = urlparse(url).netloc or None
+    return {"provider": s.llm_provider, "endpoint_host": host, "model": model or None, "planner": s.llm_planner,
             "vision_model": s.llm_vision_model or None, "stt_model": s.llm_stt_model or None,
             "tts_model": s.llm_tts_model or None, "api_key_configured": bool(s.llm_api_key),
             "how_to_change": "Set JARVIS_LLM_* environment variables and restart the backend."}

@@ -20,11 +20,13 @@ class Settings(BaseSettings):
     command_timeout_seconds: int = 60
     max_output_chars: int = 20_000
     max_plan_steps: int = 8
-    # LLM provider: "mock" (deterministic, offline) or "openai_compat"
+    # LLM provider: "mock" (deterministic, offline), "groq" (free API), "ollama" (local) or "openai_compat" (any other URL)
     llm_provider: str = "mock"
-    llm_base_url: str = "https://api.openai.com/v1"
+    llm_base_url: str = ""  # empty = the provider's default, see LLM_PRESETS
     llm_api_key: str = ""  # read from env only; never stored in DB or returned by the API
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = ""  # empty = the provider's default
+    # "auto": native tool calls, then a JSON plan, then rules. "tools" / "json" skip the other LLM method.
+    llm_planner: str = "auto"
     llm_timeout_seconds: float = 30.0
     # Optional capabilities; empty = not configured (the UI reports them as unavailable).
     llm_vision_model: str = ""
@@ -44,6 +46,20 @@ class Settings(BaseSettings):
     router_model: str = "sklearn"  # "sklearn" | "torch"
     rate_limit_per_minute: int = 600  # per bearer token (the UI polls task state every ~0.7s)
     auth_rate_limit_per_minute: int = 20  # per client IP, login/register only
+
+
+# (base URL, default model, minimum timeout in seconds: local CPU inference is slow)
+LLM_PRESETS = {
+    "openai_compat": ("https://api.openai.com/v1", "gpt-4o-mini", 0.0),
+    "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-20b", 0.0),
+    "ollama": ("http://localhost:11434/v1", "llama3.2:3b", 300.0),
+}
+
+
+def resolve_llm(s: Settings) -> tuple[str, str, float]:
+    """Base URL, model and timeout after applying the provider's defaults."""
+    url, model, min_timeout = LLM_PRESETS.get(s.llm_provider, ("", "", 0.0))
+    return s.llm_base_url or url, s.llm_model or model, max(s.llm_timeout_seconds, min_timeout)
 
 
 @lru_cache

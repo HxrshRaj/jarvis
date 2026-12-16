@@ -92,6 +92,7 @@ MEMORY_QUERIES = [
 CITATION_CASES = [  # (draft, n_sources, expected_valid)
     ("It launches March 14 [1].", 2, True), ("Both agree [1][2].", 2, True), ("No citations here.", 2, False),
     ("Cites a ghost [3].", 2, False), ("", 2, False), ("NOT_IN_SOURCES", 2, True), ("Zero index [0].", 2, False),
+    ("[1]", 2, False), ("[1] [2].", 2, False),  # citations without an answer (seen from a live model)
 ]
 
 

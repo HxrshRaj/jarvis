@@ -19,10 +19,14 @@ from app.schemas import (
     TaskOut, TokenOut, UserOut,
 )
 from app.security import create_token, hash_password, verify_password
+from app.services import stream
 from app.services.engine import MAX_STEP_ATTEMPTS, audit, engine
 from app.tools.registry import get_registry
 
 router = APIRouter(prefix="/api/v1")
+
+# SSE pacing: live tokens come from memory every TICK seconds, task state from the database every half second
+TICK, SNAPSHOT_EVERY, KEEPALIVE_EVERY = 0.05, 10, 300
 
 
 # ---- auth --------------------------------------------------------------------------------------
@@ -204,7 +208,10 @@ def reject_step(task_id: str, step_id: str, user: User = Depends(current_user), 
 
 @router.get("/tasks/{task_id}/events")
 async def task_events(task_id: str, user: User = Depends(current_user)):
-    """SSE of full task snapshots. Snapshot-based, so reconnecting clients simply receive current state."""
+    """SSE of full task snapshots (default event), plus `start` and `token` events while an answer is being generated.
+
+    Reconnecting clients receive the current snapshot and the generated text so far, so nothing has to be replayed.
+    `start` means: discard any live text (a new draft begins). kind="draft" is text whose citations are not verified yet."""
     with session_factory()() as db:
         _own_task(db, user, task_id)
 
@@ -216,21 +223,31 @@ async def task_events(task_id: str, user: User = Depends(current_user)):
             return TaskOut.model_validate(t).model_dump_json()
 
     async def gen():
-        last = None
-        for _ in range(1200):  # ~10 minutes max per connection; clients reconnect
-            snap = await asyncio.to_thread(snapshot)
-            if not snap:
-                return
-            if snap != last:
-                last = snap
-                yield f"data: {snap}\n\n"
-                if json.loads(snap)["status"] in TERMINAL:
+        last, epoch, sent = None, 0, 0
+        for tick in range(int(600 / TICK)):  # 10 minutes max per connection; clients reconnect
+            live = stream.get(task_id)
+            if live and live.epoch != epoch:
+                epoch, sent = live.epoch, 0
+                yield f"event: start\ndata: {json.dumps({'kind': live.kind})}\n\n"
+            if live and len(live.text) > sent:
+                yield f"event: token\ndata: {json.dumps({'delta': live.text[sent:]})}\n\n"
+                sent = len(live.text)
+            if tick % SNAPSHOT_EVERY == 0:
+                snap = await asyncio.to_thread(snapshot)
+                if not snap:
                     return
-            else:
-                yield ": keep-alive\n\n"
-            await asyncio.sleep(0.5)
+                if snap != last:
+                    last = snap
+                    yield f"data: {snap}\n\n"
+                    if json.loads(snap)["status"] in TERMINAL:
+                        return
+                elif tick % KEEPALIVE_EVERY == 0:
+                    yield ": keep-alive\n\n"
+            await asyncio.sleep(TICK)
 
-    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+    # no-transform / X-Accel-Buffering: stop proxies from compressing or buffering, which would delay tokens
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
 
 
 # ---- tools / audit -----------------------------------------------------------------------------
