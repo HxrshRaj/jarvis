@@ -1,5 +1,5 @@
 {
- "date": "2026-12-16T12:10:00+00:00",
+ "date": "2026-12-16T14:14:16+00:00",
  "provider": "ollama",
  "model": "llama3.2:3b",
  "machine": "Windows AMD64",
@@ -8,11 +8,11 @@
   "reranker": "ms-marco-MiniLM-L-6-v2",
   "degraded": false
  },
- "total_seconds": 255.2,
+ "total_seconds": 340.2,
  "usage": {
   "calls": 48,
-  "prompt_tokens": 30482,
-  "completion_tokens": 813
+  "prompt_tokens": 31052,
+  "completion_tokens": 770
  },
  "results": {
   "planning_native_tools": {
@@ -20,7 +20,7 @@
    "tool_selection_accuracy": 0.8,
    "argument_accuracy": 0.6667,
    "rejected_by_validation": 1,
-   "median_seconds": 5.12,
+   "median_seconds": 5.65,
    "failures": [
     {
      "request": "show me something recent",
@@ -40,7 +40,7 @@
      "request": "what is the capital of France",
      "expected": [],
      "got": [
-      "read_file"
+      "search_files"
      ]
     }
    ]
@@ -49,8 +49,8 @@
    "cases": 15,
    "tool_selection_accuracy": 0.2,
    "argument_accuracy": 0.0,
-   "rejected_by_validation": 1,
-   "median_seconds": 4.67,
+   "rejected_by_validation": 0,
+   "median_seconds": 5.36,
    "failures": [
     {
      "request": "list the files in the project",
@@ -78,7 +78,7 @@
      "expected": [
       "run_command"
      ],
-     "got": "rejected: model returned an invalid plan"
+     "got": []
     },
     {
      "request": "read README.md",
@@ -146,7 +146,7 @@
     "no_evidence": 2
    },
    "refuses_when_sources_lack_answer": "3/3",
-   "median_seconds": 5.3,
+   "median_seconds": 5.57,
    "failures": [
     {
      "question": "when does falcon go live",
@@ -167,9 +167,9 @@
    ]
   },
   "streaming": {
-   "seconds_to_first_token": 2.68,
-   "total_seconds": 13.39,
-   "chunks": 101
+   "seconds_to_first_token": 4.08,
+   "total_seconds": 13.0,
+   "chunks": 104
   }
  }
 }

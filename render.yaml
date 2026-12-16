@@ -1,0 +1,31 @@
+# Render Blueprint: the backend on the free plan. Steps: docs/DEPLOYMENT.md#free-live-demo
+services:
+  - type: web
+    name: jarvis-backend
+    runtime: docker
+    plan: free
+    region: singapore          # create the Neon database in the same region
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /healthz
+    autoDeployTrigger: checksPass   # deploy only commits whose CI is green
+    envVars:
+      - key: JARVIS_DATABASE_URL    # Neon connection string; Render asks for it
+        sync: false
+      - key: JARVIS_LLM_API_KEY     # free Groq key; leave empty to run without a language model
+        sync: false
+      - key: JARVIS_LLM_PROVIDER    # groq, or mock when there is no key
+        sync: false
+      - key: JARVIS_SECRET_KEY
+        generateValue: true
+      - key: JARVIS_METRICS_TOKEN
+        generateValue: true
+      - { key: JARVIS_DEMO, value: "true" }
+      - { key: JARVIS_ALLOW_REGISTRATION, value: "false" }
+      - { key: JARVIS_COOKIE_SECURE, value: "true" }
+      - { key: JARVIS_CLIENT_IP_HEADER, value: x-forwarded-for }
+      - { key: JARVIS_RATE_LIMIT_PER_MINUTE, value: "120" }
+      # Render has no Docker daemon. Visitors cannot change the sample project, so the only code that can run is the one
+      # shipped in app/demo_data/workspace.
+      - { key: JARVIS_SANDBOX, value: host }
+      - { key: JARVIS_MODEL_THREADS, value: "1" }

@@ -61,7 +61,7 @@ failure, is in [`docs/eval-results/`](eval-results/). The case sets are small (1
 | Right tool, JSON plan | 20.0% | 20.0% |
 | Document answers correct **and** correctly cited | 14.3% | **85.7%** |
 | Refuses when the sources lack the answer | 3 / 3 | 3 / 3 |
-| Time to first token (laptop CPU) | 3.4 s | 2.7 s |
+| Time to first token (laptop CPU) | 3.4 s | 4.1 s |
 
 The first live run found a real bug that scripted fakes had hidden: the model often replied with only `[1]`, and the citation
 check accepted it. Citations without text are now rejected, the prompt shows an example, and list arguments sent as text are

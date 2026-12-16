@@ -1,7 +1,7 @@
 # API
 
 Interactive OpenAPI docs: `http://localhost:8000/docs` (schema at `/openapi.json`). All routes are under `/api/v1` and (except
-`/auth/*`, `/health*`, `/metrics`) need `Authorization: Bearer <token>` or the `jarvis_session` cookie set by sign-in; with the cookie, writes also need `X-Jarvis-CSRF: 1`. Errors: `{"detail": "..."}`; unknown or foreign resources return 404.
+`/auth/*` (including `GET /auth/options`: what the sign-in page offers), `/health*`, `/metrics`) need `Authorization: Bearer <token>` or the `jarvis_session` cookie set by sign-in; with the cookie, writes also need `X-Jarvis-CSRF: 1`. Errors: `{"detail": "..."}`; unknown or foreign resources return 404.
 
 | Area | Endpoints |
 |---|---|
