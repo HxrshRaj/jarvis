@@ -15,7 +15,7 @@ export default function KnowledgePage() {
     <main className="grid gap-4 lg:grid-cols-2">
       <section className="panel space-y-3 p-4">
         <h1 className="text-lg font-semibold">Personal knowledge base</h1>
-        <p className="muted text-xs">PDF, TXT, MD, CSV, LOG or RST up to 5 MB. Documents are private to your account and are indexed with BM25 + hashed n-gram embeddings (lexical-leaning; not neural embeddings).</p>
+        <p className="muted text-xs">PDF, TXT, MD, CSV, LOG or RST up to 5 MB. Documents are private to your account and are searched with BM25 + neural embeddings and a re-ranker, all running locally on the backend.</p>
         <label className="block text-sm">Upload a document
           <input className="input mt-1" type="file" accept=".pdf,.txt,.md,.markdown,.csv,.log,.rst" disabled={upload.isPending}
             onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = ""; }} /></label>
